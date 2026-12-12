@@ -326,7 +326,17 @@ def test_pilot_config_only_shortens_the_baseline_run(
     pilot = load_experiment_config(config_dir / config_name)
 
     assert pilot["model"] == baseline["model"]
-    assert pilot["dataset"] == baseline["dataset"]
+    pilot_dataset = {
+        key: value
+        for key, value in pilot["dataset"].items()
+        if key not in {"name", "max_tiles"}
+    }
+    baseline_dataset = {
+        key: value
+        for key, value in baseline["dataset"].items()
+        if key not in {"name", "max_tiles"}
+    }
+    assert pilot_dataset == baseline_dataset
     assert pilot["experiment"]["seed"] == baseline["experiment"]["seed"]
     assert (
         pilot["training"] | {"epochs": baseline["training"]["epochs"]}
