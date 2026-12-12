@@ -21,7 +21,7 @@ are the shared source of truth across the `canopy` CLI, Dagster, and Modal:
 
 ## Package layout
 
-- `__init__.py` — Dagster `defs` entry point (`dagster dev -m workflows`).
+- `definitions.py` — Dagster `defs` entry point (configured in `pyproject.toml` so `dagster dev` loads it automatically).
 - `config.py` — consolidated workflow defaults, `AssetGroup` enum, experiment
   partition discovery, and Dagster `Config` schemas.
 - `resources.py` — `ComputeResource` composing the selected `ExecutionBackend`.
@@ -37,7 +37,7 @@ are the shared source of truth across the `canopy` CLI, Dagster, and Modal:
 
 ```sh
 uv sync --extra workflows
-uv run --extra workflows dagster dev -m workflows
+uv run --extra workflows dagster dev
 ```
 
 See the [Workflows manual](../../docs/WORKFLOWS.md) for architecture diagrams,

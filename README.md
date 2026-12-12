@@ -123,7 +123,7 @@ To run preparation, staging, training, and validation end-to-end with Dagster (l
 
 ```sh
 uv sync --extra workflows
-uv run --extra workflows dagster dev -m workflows
+uv run --extra workflows dagster dev
 ```
 
 Every TOML file in `configs/experiments/` is automatically discovered as an **experiment partition** in the UI (`spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`). Pick a partition and click **Materialize**:

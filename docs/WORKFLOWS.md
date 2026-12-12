@@ -55,7 +55,7 @@ root, then start the local Dagster UI:
 
 ```sh
 uv sync --extra workflows
-uv run --extra workflows dagster dev -m workflows
+uv run --extra workflows dagster dev
 ```
 
 Open the printed local URL (default `http://127.0.0.1:3000`). Every TOML file in
@@ -74,7 +74,7 @@ opening the UI:
 
 ```sh
 uv run --extra workflows dagster job execute \
-  -m workflows \
+  -m workflows.definitions \
   -j train_and_validate_job \
   --tags '{"dagster/partition": "spacenet2-unet-smoke"}' \
   -c run-config.yaml

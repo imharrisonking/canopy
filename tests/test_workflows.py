@@ -10,7 +10,6 @@ from zipfile import ZipFile
 import pytest
 from dagster import DagsterInstance, FilesystemIOManager
 
-from workflows import defs
 from workflows.backends.modal import ModalBackend
 from workflows.backends.protocol import (
     BackendType,
@@ -23,6 +22,7 @@ from workflows.config import (
     load_workflow_experiment_settings,
     resolve_experiment_config_path,
 )
+from workflows.definitions import defs
 from workflows.resources import ComputeResource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +66,28 @@ def test_core_package_has_no_orchestrator_or_modal_imports() -> None:
                 top_level = node.module.split(".", 1)[0]
                 assert top_level not in forbidden, (
                     f"{path} imports from forbidden package {node.module!r}"
+                )
+
+
+def test_modal_module_does_not_import_dagster() -> None:
+    """Ensure the Modal GPU container can import ``workflows.backends.modal`` without Dagster."""
+    modal_import_chain = (
+        PROJECT_ROOT / "src" / "workflows" / "__init__.py",
+        PROJECT_ROOT / "src" / "workflows" / "backends" / "__init__.py",
+        PROJECT_ROOT / "src" / "workflows" / "backends" / "protocol.py",
+        PROJECT_ROOT / "src" / "workflows" / "backends" / "modal.py",
+    )
+    for path in modal_import_chain:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".", 1)[0] != "dagster", (
+                        f"{path} must not import dagster"
+                    )
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert node.module.split(".", 1)[0] != "dagster", (
+                    f"{path} must not import from dagster"
                 )
 
 

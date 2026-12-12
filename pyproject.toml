@@ -55,6 +55,9 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-name = ["canopy", "workflows"]
 
+[tool.dagster]
+module_name = "workflows.definitions"
+
 [tool.ruff]
 extend-exclude = [".worktrees"]
 

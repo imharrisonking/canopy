@@ -30,16 +30,8 @@ from workflows.backends.protocol import (
     read_evaluation_result,
     read_training_result,
 )
-from workflows.config import (
-    DEFAULT_MODAL_ACTION,
-    DEFAULT_MODAL_CONFIG,
-    DEFAULT_MODAL_MANIFEST,
-    DEFAULT_MODAL_SPLIT,
-    DEFAULT_RUNS_DIR,
-    DEFAULT_VOLUME_NAME,
-    PROJECT_ROOT,
-)
 
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MODAL_APP_NAME = "canopy-spacenet-training"
 MODAL_PYTHON_VERSION = "3.15"
 MODAL_UV_VERSION = "0.13.13"
@@ -48,11 +40,16 @@ MODAL_CPU_CORES = 2
 MODAL_MEMORY_MIB = 16384
 REMOTE_PROJECT_ROOT = Path("/root/canopy")
 REMOTE_CONFIG_ROOT = REMOTE_PROJECT_ROOT / "configs" / "experiments"
-VOLUME_NAME = DEFAULT_VOLUME_NAME
+DEFAULT_RUNS_DIR = Path("runs")
+VOLUME_NAME = "canopy-spacenet"
 VOLUME_ROOT = Path("/mnt/canopy")
 VOLUME = modal.Volume.from_name(VOLUME_NAME, version=2)
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
+DEFAULT_MODAL_ACTION = ModalAction.TRAIN
+DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
+DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
+DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 
 IMAGE = (
     modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
