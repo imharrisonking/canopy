@@ -19,8 +19,8 @@ uv build
 The Python distribution is `canopy-geo` because `canopy` is already taken on PyPI. In Python, use `import canopy`.
 
 - `src/canopy/`: reusable data preparation, training, evaluation and visualisation code (zero Dagster or Modal dependencies).
-- `src/workflows/`: Dagster assets/jobs and composed Local/Modal execution backends; see [Workflows](docs/WORKFLOWS.md).
-- `configs/experiments/`: versioned experiment TOML files; see [`configs/experiments/README.md`](configs/experiments/README.md) for how to create new ones.
+- `src/workflows/`: Dagster assets/jobs and composed Local/Modal execution backends; see [`src/workflows/README.md`](src/workflows/README.md) and [Workflows](docs/WORKFLOWS.md).
+- `configs/experiments/`: shared versioned experiment TOML files used by the CLI, Dagster (auto-discovered as partitions), and Modal; see [`configs/experiments/README.md`](configs/experiments/README.md).
 - `tests/`: package smoke test, unit tests, workflow tests, and real SpaceNet integration tests. CI uses the committed 10 MB fixture; no GPU or full dataset is required.
 - `notebooks/`: future interactive inspection notebooks that use the same manifests and package code as the CLI.
 
@@ -126,7 +126,14 @@ uv sync --extra workflows
 uv run --extra workflows dagster dev -m workflows
 ```
 
-`train_and_validate_job` runs preparation, staging, training, and validation only; `evaluate_test_job` is a separate manual-only job for the held-out test split once selection is frozen. See [Workflows](docs/WORKFLOWS.md) for asset lineage, run configs, and backend composition.
+Every TOML file in `configs/experiments/` is automatically discovered as an **experiment partition** in the UI (`spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`). Pick a partition and click **Materialize**:
+
+- `dataset.name` in the TOML chooses the snapshot under `data/spacenet/prepared/<dataset.name>/` (reused if already prepared, or generated if missing).
+- `[compute].backend` in the TOML selects `local` (smoke) or `modal` (baseline/pilots), and can be overridden in Launchpad.
+- Run outputs and evaluation galleries are written to `runs/<timestamp>-<experiment>/` (and mirrored to the Modal Volume when using Modal).
+- `train_and_validate_job` runs preparation, staging, training, and validation only; `evaluate_test_job` is a separate manual-only job for the held-out test split once selection is frozen.
+
+See [`src/workflows/README.md`](src/workflows/README.md) and [Workflows](docs/WORKFLOWS.md) for asset lineage, CLI execution, run configs, and backend composition.
 
 ### Modal account and CLI setup
 

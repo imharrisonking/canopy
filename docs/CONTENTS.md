@@ -26,6 +26,7 @@ Canopy starts with building footprint segmentation from satellite imagery and us
 - [Notebook README](../notebooks/README.md): guidance for future SpaceNet and solar-result inspection notebooks.
 - [Notebook AGENTS.md](../notebooks/AGENTS.md): working rules specific to that directory.
 - [Experiments README](../configs/experiments/README.md): how to create and validate experiment TOML files.
+- [Workflows README](../src/workflows/README.md): Dagster package layout and quick-start entry points.
 - [Root README](../README.md) and [root AGENTS.md](../AGENTS.md): runnable commands and repository-wide conventions.
 
 Add a new page when a topic has decisions or rules worth recording. A new directory is useful when several pages share a subject.
