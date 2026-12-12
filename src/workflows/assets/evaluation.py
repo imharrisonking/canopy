@@ -8,7 +8,7 @@ from workflows.backends.protocol import (
     StagedDataset,
     TrainingResult,
 )
-from workflows.config import AssetGroup, EvaluationConfig
+from workflows.config import EXPERIMENT_PARTITIONS, AssetGroup, EvaluationConfig
 from workflows.resources import ComputeResource
 
 
@@ -32,7 +32,7 @@ def _record_evaluation_metadata(
     )
 
 
-@asset(group_name=AssetGroup.EVALUATION.value)
+@asset(group_name=AssetGroup.EVALUATION.value, partitions_def=EXPERIMENT_PARTITIONS)
 def validation_evaluation(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,
@@ -60,7 +60,7 @@ def validation_evaluation(
     return result
 
 
-@asset(group_name=AssetGroup.EVALUATION.value)
+@asset(group_name=AssetGroup.EVALUATION.value, partitions_def=EXPERIMENT_PARTITIONS)
 def test_evaluation(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,

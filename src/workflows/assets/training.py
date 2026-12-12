@@ -4,6 +4,7 @@ from dagster import AssetExecutionContext, MetadataValue, asset
 
 from workflows.backends.protocol import StagedDataset, TrainingResult
 from workflows.config import (
+    EXPERIMENT_PARTITIONS,
     AssetGroup,
     TrainingConfig,
     resolve_experiment_config_path,
@@ -11,15 +12,15 @@ from workflows.config import (
 from workflows.resources import ComputeResource
 
 
-@asset(group_name=AssetGroup.TRAINING.value)
+@asset(group_name=AssetGroup.TRAINING.value, partitions_def=EXPERIMENT_PARTITIONS)
 def trained_model(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,
     config: TrainingConfig,
     compute: ComputeResource,
 ) -> TrainingResult:
-    """Train a segmentation model and select best weights on validation."""
-    config_path = resolve_experiment_config_path(config.experiment_config)
+    """Train a segmentation model for the selected experiment partition."""
+    config_path = resolve_experiment_config_path(context.partition_key)
     result = compute.train(
         staged_dataset,
         config_path,

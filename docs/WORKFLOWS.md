@@ -58,38 +58,43 @@ uv sync --extra workflows
 uv run --extra workflows dagster dev -m workflows
 ```
 
-Open the printed local URL (default `http://127.0.0.1:3000`). Both
-`train_and_validate_job` and `evaluate_test_job` appear under **Jobs**, and the
-five assets appear in the **Assets** graph with materialization metadata
-(`snapshot_id`, split counts, `git_revision`, `best_epoch`, `validation_iou`,
-`dice`, `precision`, `recall`, and artifact paths).
+Open the printed local URL (default `http://127.0.0.1:3000`). Every TOML file in
+`configs/experiments/` is automatically discovered as a **Dagster partition**
+(for example `spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`,
+`spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`). Select an experiment
+partition in **Assets** or **Jobs → `train_and_validate_job`** and click
+**Materialize** (or **Launch Run**). Materialization metadata (`snapshot_id`,
+split counts, `git_revision`, `best_epoch`, `best_validation_iou`, `iou`,
+`dice`, `precision`, `recall`, and artifact paths) is tracked per experiment.
 
 ## Running from the CLI
 
-You can also execute a job directly from the terminal without opening the UI:
+You can also execute a partitioned job directly from the terminal without
+opening the UI:
 
 ```sh
 uv run --extra workflows dagster job execute \
   -m workflows \
   -j train_and_validate_job \
+  --tags '{"dagster/partition": "spacenet2-unet-smoke"}' \
   -c run-config.yaml
 ```
 
 ### Example run config (`train_and_validate_job`)
 
+The selected partition chooses the experiment TOML automatically. Defaults point
+at the extracted 4-tile smoke fixture (`data/raw-inputs/spacenet2/paris-tiny`),
+so you only need to override paths when running against a larger SpaceNet archive
+or switching to `backend: modal`:
+
 ```yaml
 ops:
   spacenet2_snapshot:
     config:
-      dataset_name: paris-tiny-smoke
-      aoi: AOI_3_Paris
       images_dir: data/raw-inputs/spacenet2/paris-tiny/PS-RGB
       labels_dir: data/raw-inputs/spacenet2/paris-tiny/geojson_buildings
       prepared_dir: data/spacenet/prepared
-      experiment_config: spacenet2-unet-smoke.toml
-  trained_model:
-    config:
-      experiment_config: spacenet2-unet-smoke.toml
+      reuse_existing: true
   validation_evaluation:
     config:
       gallery_count: 16

@@ -1,9 +1,9 @@
-"""Consolidated workflow defaults, enums, and Dagster configuration schemas."""
+"""Consolidated workflow defaults, enums, partitions, and Dagster config schemas."""
 
 from enum import StrEnum
 from pathlib import Path
 
-from dagster import Config
+from dagster import Config, StaticPartitionsDefinition
 
 from canopy.data.spacenet2 import (
     DEFAULT_SEED,
@@ -26,8 +26,9 @@ DEFAULT_DEVICE = DeviceType.CPU
 DEFAULT_RUNS_DIR = Path("runs")
 DEFAULT_VOLUME_NAME = "canopy-spacenet"
 
-DEFAULT_DATASET_NAME = "paris-full-1km"
 DEFAULT_AOI = "AOI_3_Paris"
+DEFAULT_IMAGES_DIR = "data/raw-inputs/spacenet2/paris-tiny/PS-RGB"
+DEFAULT_LABELS_DIR = "data/raw-inputs/spacenet2/paris-tiny/geojson_buildings"
 DEFAULT_PREPARED_DIR = "data/spacenet/prepared"
 DEFAULT_EXPERIMENT_CONFIG = "spacenet2-unet-baseline.toml"
 
@@ -45,14 +46,31 @@ class AssetGroup(StrEnum):
     EVALUATION = "evaluation"
 
 
-def resolve_experiment_config_path(config_ref: str) -> Path:
-    """Resolve an experiment config filename or path to an existing TOML file.
-
-    Accepts either a bare filename inside ``configs/experiments/`` (for example
-    ``spacenet2-unet-baseline.toml``) or an explicit relative/absolute path.
+def discover_experiment_names(
+    experiments_dir: Path = DEFAULT_EXPERIMENTS_DIR,
+) -> list[str]:
+    """Return sorted experiment names discovered from ``configs/experiments/*.toml``.
 
     Args:
-        config_ref: Experiment TOML filename or filesystem path.
+        experiments_dir: Directory containing versioned experiment TOML files.
+
+    Returns:
+        Sorted file stems (for example ``spacenet2-unet-baseline``).
+    """
+    return sorted(path.stem for path in experiments_dir.glob("*.toml"))
+
+
+EXPERIMENT_PARTITIONS = StaticPartitionsDefinition(discover_experiment_names())
+
+
+def resolve_experiment_config_path(config_ref: str) -> Path:
+    """Resolve an experiment partition key, filename, or path to a TOML file.
+
+    Accepts a partition key (``spacenet2-unet-baseline``), a bare filename
+    (``spacenet2-unet-baseline.toml``), or an explicit filesystem path.
+
+    Args:
+        config_ref: Experiment partition key, TOML filename, or path.
 
     Returns:
         Resolved path to the experiment configuration file.
@@ -66,6 +84,9 @@ def resolve_experiment_config_path(config_ref: str) -> Path:
     in_experiments = DEFAULT_EXPERIMENTS_DIR / config_ref
     if in_experiments.is_file():
         return in_experiments.resolve(strict=True)
+    with_suffix = DEFAULT_EXPERIMENTS_DIR / f"{config_ref}.toml"
+    if with_suffix.is_file():
+        return with_suffix.resolve(strict=True)
     raise FileNotFoundError(
         f"Experiment config not found: {config_ref!r} "
         f"(checked direct path and {DEFAULT_EXPERIMENTS_DIR})"
@@ -75,22 +96,21 @@ def resolve_experiment_config_path(config_ref: str) -> Path:
 class DatasetConfig(Config):
     """Inputs for preparing a versioned SpaceNet 2 snapshot."""
 
-    dataset_name: str = DEFAULT_DATASET_NAME
+    dataset_name: str | None = None
     aoi: str = DEFAULT_AOI
-    images_dir: str
-    labels_dir: str
+    images_dir: str = DEFAULT_IMAGES_DIR
+    labels_dir: str = DEFAULT_LABELS_DIR
     prepared_dir: str = DEFAULT_PREPARED_DIR
-    experiment_config: str = DEFAULT_EXPERIMENT_CONFIG
     validation_fraction: float = DEFAULT_VALIDATION_FRACTION
     test_fraction: float = DEFAULT_TEST_FRACTION
     seed: int = DEFAULT_SEED
     max_tiles: int | None = None
+    reuse_existing: bool = True
 
 
 class TrainingConfig(Config):
-    """Experiment recipe and optional stable run ID for training."""
+    """Optional stable run ID for resuming a remote training run."""
 
-    experiment_config: str = DEFAULT_EXPERIMENT_CONFIG
     run_id: str | None = None
 
 

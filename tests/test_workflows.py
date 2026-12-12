@@ -18,6 +18,7 @@ from workflows.backends.protocol import (
     EvaluationSplit,
     StagedDataset,
 )
+from workflows.config import EXPERIMENT_PARTITIONS
 from workflows.resources import ComputeResource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,13 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
     assert set(test_job.graph.node_names()) == {"test_evaluation"}
     assert list(defs.schedules or ()) == []
     assert list(defs.sensors or ()) == []
+    partition_keys = set(EXPERIMENT_PARTITIONS.get_partition_keys())
+    assert {
+        "spacenet2-unet-baseline",
+        "spacenet2-unet-pilot-128",
+        "spacenet2-unet-pilot-256",
+        "spacenet2-unet-smoke",
+    }.issubset(partition_keys)
 
 
 @pytest.mark.integration
@@ -102,22 +110,16 @@ def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> 
     with DagsterInstance.ephemeral() as instance:
         train_result = train_job.execute_in_process(
             instance=instance,
+            partition_key="spacenet2-unet-smoke",
             resources={"compute": compute_resource, "io_manager": io_manager},
             run_config={
                 "ops": {
                     "spacenet2_snapshot": {
                         "config": {
-                            "dataset_name": "paris-tiny-smoke",
                             "aoi": "AOI_3_Paris",
                             "images_dir": str(source_root / "PS-RGB"),
                             "labels_dir": str(source_root / "geojson_buildings"),
                             "prepared_dir": str(prepared_dir),
-                            "experiment_config": "spacenet2-unet-smoke.toml",
-                        }
-                    },
-                    "trained_model": {
-                        "config": {
-                            "experiment_config": "spacenet2-unet-smoke.toml",
                         }
                     },
                     "validation_evaluation": {
@@ -143,6 +145,7 @@ def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> 
 
         test_result = test_job.execute_in_process(
             instance=instance,
+            partition_key="spacenet2-unet-smoke",
             resources={"compute": compute_resource, "io_manager": io_manager},
             run_config={
                 "ops": {
