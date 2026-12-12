@@ -7,6 +7,7 @@ from workflows.config import (
     EXPERIMENT_PARTITIONS,
     AssetGroup,
     TrainingConfig,
+    load_workflow_experiment_settings,
     resolve_experiment_config_path,
 )
 from workflows.resources import ComputeResource
@@ -21,10 +22,13 @@ def trained_model(
 ) -> TrainingResult:
     """Train a segmentation model for the selected experiment partition."""
     config_path = resolve_experiment_config_path(context.partition_key)
+    workflow_settings = load_workflow_experiment_settings(config_path)
     result = compute.train(
         staged_dataset,
         config_path,
         run_id=config.run_id,
+        backend=workflow_settings.backend,
+        device=workflow_settings.device,
     )
     context.add_output_metadata(
         {

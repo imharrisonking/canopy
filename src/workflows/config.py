@@ -1,5 +1,7 @@
 """Consolidated workflow defaults, enums, partitions, and Dagster config schemas."""
 
+import tomllib
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -44,6 +46,74 @@ class AssetGroup(StrEnum):
     DATA = "data"
     TRAINING = "training"
     EVALUATION = "evaluation"
+
+
+@dataclass(frozen=True)
+class WorkflowExperimentSettings:
+    """Workflow-level dataset name and compute defaults read from an experiment TOML.
+
+    Attributes:
+        dataset_name: Optional logical dataset name under ``dataset.name``.
+        backend: Execution backend from ``[compute].backend`` (defaults to ``local``).
+        device: Local PyTorch device from ``[compute].device`` (defaults to ``cpu``).
+    """
+
+    dataset_name: str | None
+    backend: BackendType
+    device: DeviceType
+
+
+def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSettings:
+    """Read optional workflow settings (``dataset.name`` and ``[compute]``) from TOML.
+
+    Core ``canopy.training.config`` validates the portable ML sections and remains
+    unaware of orchestrator or cloud provider settings.
+
+    Args:
+        config_path: Resolved path to a versioned experiment TOML file.
+
+    Returns:
+        Parsed dataset name and compute backend/device defaults.
+
+    Raises:
+        TypeError: If ``dataset.name`` or ``[compute]`` fields have invalid types.
+        ValueError: If ``dataset.name`` is empty or compute enum values are invalid.
+    """
+    with config_path.open("rb") as stream:
+        raw: object = tomllib.load(stream)
+    if not isinstance(raw, dict):
+        raise TypeError("Experiment config must be a TOML table")
+
+    dataset_name: str | None = None
+    dataset_section = raw.get("dataset")
+    if isinstance(dataset_section, dict) and "name" in dataset_section:
+        raw_name = dataset_section["name"]
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError("dataset.name must be a non-empty string")
+        dataset_name = raw_name
+
+    backend = DEFAULT_BACKEND
+    device = DEFAULT_DEVICE
+    compute_section = raw.get("compute")
+    if compute_section is not None:
+        if not isinstance(compute_section, dict):
+            raise TypeError("[compute] must be a TOML table")
+        if "backend" in compute_section:
+            raw_backend = compute_section["backend"]
+            if not isinstance(raw_backend, str):
+                raise TypeError("compute.backend must be a string")
+            backend = BackendType(raw_backend)
+        if "device" in compute_section:
+            raw_device = compute_section["device"]
+            if not isinstance(raw_device, str):
+                raise TypeError("compute.device must be a string")
+            device = DeviceType(raw_device)
+
+    return WorkflowExperimentSettings(
+        dataset_name=dataset_name,
+        backend=backend,
+        device=device,
+    )
 
 
 def discover_experiment_names(

@@ -15,6 +15,7 @@ from workflows.config import (
     EXPERIMENT_PARTITIONS,
     AssetGroup,
     DatasetConfig,
+    load_workflow_experiment_settings,
     resolve_experiment_config_path,
 )
 from workflows.resources import ComputeResource
@@ -27,8 +28,11 @@ def spacenet2_snapshot(
 ) -> PreparedSnapshot:
     """Prepare (or reuse) a hashed SpaceNet 2 snapshot for an experiment partition."""
     experiment_name = context.partition_key
-    dataset_name = config.dataset_name or experiment_name
     config_path = resolve_experiment_config_path(experiment_name)
+    workflow_settings = load_workflow_experiment_settings(config_path)
+    dataset_name = (
+        config.dataset_name or workflow_settings.dataset_name or experiment_name
+    )
     experiment_config = load_experiment_config(config_path)
     block_size_m = float(
         experiment_config["dataset"].get("block_size_m", DEFAULT_BLOCK_SIZE_M)
@@ -102,9 +106,13 @@ def staged_dataset(
     compute: ComputeResource,
 ) -> StagedDataset:
     """Stage the prepared snapshot onto the configured execution backend."""
+    config_path = resolve_experiment_config_path(context.partition_key)
+    workflow_settings = load_workflow_experiment_settings(config_path)
     staged = compute.stage_dataset(
         spacenet2_snapshot.manifest_path,
         spacenet2_snapshot.dataset_name,
+        backend=workflow_settings.backend,
+        device=workflow_settings.device,
     )
     context.add_output_metadata(
         {

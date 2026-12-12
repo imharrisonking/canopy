@@ -82,10 +82,10 @@ uv run --extra workflows dagster job execute \
 
 ### Example run config (`train_and_validate_job`)
 
-The selected partition chooses the experiment TOML automatically. Defaults point
-at the extracted 4-tile smoke fixture (`data/raw-inputs/spacenet2/paris-tiny`),
-so you only need to override paths when running against a larger SpaceNet archive
-or switching to `backend: modal`:
+The selected partition chooses the experiment TOML automatically, including its
+`dataset.name` and `[compute].backend` (`local` for `spacenet2-unet-smoke`,
+`modal` for `spacenet2-unet-baseline` and pilots). You only need to open
+Launchpad when overriding raw input paths or temporarily switching backends:
 
 ```yaml
 ops:
@@ -102,8 +102,8 @@ ops:
 resources:
   compute:
     config:
-      backend: local # or "modal"
-      device: cpu # used when backend is "local"
+      backend: local # optional override; defaults to [compute].backend in TOML
+      device: cpu # optional override when backend is "local"
       runs_dir: runs
       volume_name: canopy-spacenet
 ```

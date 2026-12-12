@@ -18,7 +18,11 @@ from workflows.backends.protocol import (
     EvaluationSplit,
     StagedDataset,
 )
-from workflows.config import EXPERIMENT_PARTITIONS
+from workflows.config import (
+    EXPERIMENT_PARTITIONS,
+    load_workflow_experiment_settings,
+    resolve_experiment_config_path,
+)
 from workflows.resources import ComputeResource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -88,6 +92,19 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
         "spacenet2-unet-smoke",
     }.issubset(partition_keys)
 
+    smoke_settings = load_workflow_experiment_settings(
+        resolve_experiment_config_path("spacenet2-unet-smoke")
+    )
+    assert smoke_settings.dataset_name == "paris-tiny-smoke"
+    assert smoke_settings.backend is BackendType.LOCAL
+    assert smoke_settings.device is DeviceType.CPU
+
+    baseline_settings = load_workflow_experiment_settings(
+        resolve_experiment_config_path("spacenet2-unet-baseline")
+    )
+    assert baseline_settings.dataset_name == "paris-full-1km"
+    assert baseline_settings.backend is BackendType.MODAL
+
 
 @pytest.mark.integration
 def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> None:
@@ -100,11 +117,7 @@ def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> 
     train_job = defs.resolve_job_def("train_and_validate_job")
     test_job = defs.resolve_job_def("evaluate_test_job")
 
-    compute_resource = ComputeResource(
-        backend=BackendType.LOCAL,
-        device=DeviceType.CPU,
-        runs_dir=str(runs_dir),
-    )
+    compute_resource = ComputeResource(runs_dir=str(runs_dir))
     io_manager = FilesystemIOManager(base_dir=str(io_dir))
 
     with DagsterInstance.ephemeral() as instance:

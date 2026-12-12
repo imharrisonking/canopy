@@ -8,7 +8,13 @@ from workflows.backends.protocol import (
     StagedDataset,
     TrainingResult,
 )
-from workflows.config import EXPERIMENT_PARTITIONS, AssetGroup, EvaluationConfig
+from workflows.config import (
+    EXPERIMENT_PARTITIONS,
+    AssetGroup,
+    EvaluationConfig,
+    load_workflow_experiment_settings,
+    resolve_experiment_config_path,
+)
 from workflows.resources import ComputeResource
 
 
@@ -41,12 +47,16 @@ def validation_evaluation(
     compute: ComputeResource,
 ) -> EvaluationResult:
     """Evaluate the selected checkpoint on the validation split."""
+    config_path = resolve_experiment_config_path(context.partition_key)
+    workflow_settings = load_workflow_experiment_settings(config_path)
     result = compute.evaluate(
         staged_dataset,
         trained_model,
         split=EvaluationSplit.VALIDATION,
         gallery_count=config.gallery_count,
         gallery_seed=config.gallery_seed,
+        backend=workflow_settings.backend,
+        device=workflow_settings.device,
     )
     _record_evaluation_metadata(context, result)
     context.log.info(
@@ -69,12 +79,16 @@ def test_evaluation(
     compute: ComputeResource,
 ) -> EvaluationResult:
     """Evaluate a frozen model once on the held-out test split (manual job only)."""
+    config_path = resolve_experiment_config_path(context.partition_key)
+    workflow_settings = load_workflow_experiment_settings(config_path)
     result = compute.evaluate(
         staged_dataset,
         trained_model,
         split=EvaluationSplit.TEST,
         gallery_count=config.gallery_count,
         gallery_seed=config.gallery_seed,
+        backend=workflow_settings.backend,
+        device=workflow_settings.device,
     )
     _record_evaluation_metadata(context, result)
     context.log.info(
