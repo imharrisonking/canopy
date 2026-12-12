@@ -488,7 +488,12 @@ class ModalBackend:
         )
 
     def _download_from_volume(self, remote_path: str, local_dest: Path) -> None:
-        """Download a file or directory from the Modal Volume into local disk."""
+        """Download a remote directory from the Modal Volume to ``local_dest``.
+
+        Modal CLI's ``volume get`` writes ``<remote_path.name>/...`` inside an
+        existing destination directory, so we pass ``local_dest.parent`` and
+        ensure it exists as a directory first.
+        """
         modal_cli = self._modal_cli()
         local_dest.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -499,7 +504,7 @@ class ModalBackend:
                 "--force",
                 self.volume_name,
                 remote_path.lstrip("/"),
-                str(local_dest),
+                str(local_dest.parent),
             ],
             check=True,
         )
@@ -512,7 +517,7 @@ class ModalBackend:
         source_revision: str,
     ) -> str:
         """Invoke the remote Modal training function inside an app session."""
-        with app.run():
+        with modal.enable_output(), app.run():
             return str(
                 train_remote.remote(
                     manifest_relative_path,
@@ -531,7 +536,7 @@ class ModalBackend:
         gallery_seed: int,
     ) -> str:
         """Invoke the remote Modal evaluation function inside an app session."""
-        with app.run():
+        with modal.enable_output(), app.run():
             return str(
                 evaluate_remote.remote(
                     manifest_relative_path,
