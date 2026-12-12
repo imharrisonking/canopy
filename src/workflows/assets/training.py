@@ -44,10 +44,12 @@ def trained_model(
         }
     )
     context.log.info(
-        "Completed training run %s (%s): best_epoch=%d best_validation_iou=%.4f",
+        "Completed training run %s (%s): best_epoch=%d best_validation_iou=%.4f "
+        "saved_to=%s",
         result.run_id,
         result.backend,
         result.best_epoch,
         result.best_validation_iou,
+        result.local_run_dir,
     )
     return result

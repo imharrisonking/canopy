@@ -60,12 +60,14 @@ def validation_evaluation(
     )
     _record_evaluation_metadata(context, result)
     context.log.info(
-        "Validation evaluation (%s): iou=%.4f dice=%.4f precision=%.4f recall=%.4f",
+        "Validation evaluation (%s): iou=%.4f dice=%.4f precision=%.4f recall=%.4f "
+        "saved_to=%s",
         result.backend,
         result.iou,
         result.dice,
         result.precision,
         result.recall,
+        result.local_report_path.parent,
     )
     return result
 
@@ -92,11 +94,13 @@ def test_evaluation(
     )
     _record_evaluation_metadata(context, result)
     context.log.info(
-        "Held-out test evaluation (%s): iou=%.4f dice=%.4f precision=%.4f recall=%.4f",
+        "Held-out test evaluation (%s): iou=%.4f dice=%.4f precision=%.4f recall=%.4f "
+        "saved_to=%s",
         result.backend,
         result.iou,
         result.dice,
         result.precision,
         result.recall,
+        result.local_report_path.parent,
     )
     return result
