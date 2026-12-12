@@ -2,12 +2,16 @@
 
 from dagster import AssetExecutionContext, MetadataValue, asset
 
-from workflows.backends import StagedDataset, TrainingResult
-from workflows.config import TrainingConfig, resolve_experiment_config_path
+from workflows.backends.protocol import StagedDataset, TrainingResult
+from workflows.config import (
+    AssetGroup,
+    TrainingConfig,
+    resolve_experiment_config_path,
+)
 from workflows.resources import ComputeResource
 
 
-@asset(group_name="training")
+@asset(group_name=AssetGroup.TRAINING.value)
 def trained_model(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,

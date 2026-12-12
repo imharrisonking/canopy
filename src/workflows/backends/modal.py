@@ -14,34 +14,38 @@ import shutil
 import subprocess
 import tempfile
 from datetime import UTC, datetime
-from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
 import modal
 
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
-from workflows.backends import (
-    DEFAULT_RUNS_DIR,
-    DEFAULT_VOLUME_NAME,
+from workflows.backends.protocol import (
     BackendType,
     DeviceType,
     EvaluationResult,
     EvaluationSplit,
+    ModalAction,
     StagedDataset,
     TrainingResult,
     read_evaluation_result,
     read_training_result,
 )
+from workflows.config import (
+    DEFAULT_MODAL_ACTION,
+    DEFAULT_MODAL_CONFIG,
+    DEFAULT_MODAL_MANIFEST,
+    DEFAULT_MODAL_SPLIT,
+    DEFAULT_RUNS_DIR,
+    DEFAULT_VOLUME_NAME,
+    PROJECT_ROOT,
+)
 
-
-class ModalAction(StrEnum):
-    """Supported standalone Modal CLI entrypoint actions."""
-
-    TRAIN = "train"
-    EVALUATE = "evaluate"
-
-
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+MODAL_APP_NAME = "canopy-spacenet-training"
+MODAL_PYTHON_VERSION = "3.15"
+MODAL_UV_VERSION = "0.13.13"
+MODAL_GPU = "A10"
+MODAL_CPU_CORES = 2
+MODAL_MEMORY_MIB = 16384
 REMOTE_PROJECT_ROOT = Path("/root/canopy")
 REMOTE_CONFIG_ROOT = REMOTE_PROJECT_ROOT / "configs" / "experiments"
 VOLUME_NAME = DEFAULT_VOLUME_NAME
@@ -49,18 +53,14 @@ VOLUME_ROOT = Path("/mnt/canopy")
 VOLUME = modal.Volume.from_name(VOLUME_NAME, version=2)
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
-DEFAULT_MODAL_ACTION = ModalAction.TRAIN
-DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
-DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
-DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 
 IMAGE = (
-    modal.Image.debian_slim(python_version="3.15")
+    modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
     .apt_install("libexpat1")
     .uv_sync(
         uv_project_dir=str(PROJECT_ROOT),
         extras=["training"],
-        uv_version="0.13.13",
+        uv_version=MODAL_UV_VERSION,
     )
     .add_local_python_source("canopy", copy=True)
     .add_local_dir(
@@ -70,7 +70,7 @@ IMAGE = (
     )
 )
 
-app = modal.App("canopy-spacenet-training")
+app = modal.App(MODAL_APP_NAME)
 logger = logging.getLogger(__name__)
 
 
@@ -202,9 +202,9 @@ def _git_revision() -> str:
 
 @app.function(
     image=IMAGE,
-    gpu="A10",
-    cpu=2,
-    memory=16384,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
     timeout=PILOT_TRAIN_TIMEOUT_SECONDS,
     volumes={str(VOLUME_ROOT): VOLUME},
 )
@@ -286,7 +286,8 @@ def train_remote(
     os.environ["CANOPY_GIT_REVISION"] = source_revision
     os.environ["CANOPY_CLOUD_PROVIDER"] = "modal"
     os.environ["CANOPY_CLOUD_COMPUTE"] = (
-        "gpu=A10; cpu=2 physical cores; memory=16384 MiB; region=Modal default"
+        f"gpu={MODAL_GPU}; cpu={MODAL_CPU_CORES} physical cores; "
+        f"memory={MODAL_MEMORY_MIB} MiB; region=Modal default"
     )
 
     def persist_checkpoint(checkpoint_path: Path) -> None:
@@ -308,9 +309,9 @@ def train_remote(
 
 @app.function(
     image=IMAGE,
-    gpu="A10",
-    cpu=2,
-    memory=16384,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
     timeout=PILOT_EVALUATION_TIMEOUT_SECONDS,
     volumes={str(VOLUME_ROOT): VOLUME},
 )

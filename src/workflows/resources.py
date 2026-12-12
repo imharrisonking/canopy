@@ -5,11 +5,8 @@ from pathlib import Path
 from dagster import ConfigurableResource
 
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
-from workflows.backends import (
-    DEFAULT_BACKEND,
-    DEFAULT_DEVICE,
-    DEFAULT_RUNS_DIR,
-    DEFAULT_VOLUME_NAME,
+from workflows.backends.local import LocalBackend
+from workflows.backends.protocol import (
     BackendType,
     DeviceType,
     EvaluationResult,
@@ -18,7 +15,12 @@ from workflows.backends import (
     StagedDataset,
     TrainingResult,
 )
-from workflows.backends.local import LocalBackend
+from workflows.config import (
+    DEFAULT_BACKEND,
+    DEFAULT_DEVICE,
+    DEFAULT_RUNS_DIR,
+    DEFAULT_VOLUME_NAME,
+)
 
 
 class ComputeResource(ConfigurableResource):

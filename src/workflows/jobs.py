@@ -2,13 +2,9 @@
 
 from dagster import AssetSelection, define_asset_job
 
-from workflows.assets import (
-    spacenet2_snapshot,
-    staged_dataset,
-    test_evaluation,
-    trained_model,
-    validation_evaluation,
-)
+from workflows.assets.data import spacenet2_snapshot, staged_dataset
+from workflows.assets.evaluation import test_evaluation, validation_evaluation
+from workflows.assets.training import trained_model
 
 train_and_validate_job = define_asset_job(
     name="train_and_validate_job",

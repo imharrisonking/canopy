@@ -33,10 +33,11 @@ class EvaluationSplit(StrEnum):
     TEST = "test"
 
 
-DEFAULT_BACKEND = BackendType.LOCAL
-DEFAULT_DEVICE = DeviceType.CPU
-DEFAULT_RUNS_DIR = Path("runs")
-DEFAULT_VOLUME_NAME = "canopy-spacenet"
+class ModalAction(StrEnum):
+    """Supported standalone Modal CLI entrypoint actions."""
+
+    TRAIN = "train"
+    EVALUATE = "evaluate"
 
 
 @dataclass(frozen=True)

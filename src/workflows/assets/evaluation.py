@@ -2,13 +2,13 @@
 
 from dagster import AssetExecutionContext, MetadataValue, asset
 
-from workflows.backends import (
+from workflows.backends.protocol import (
     EvaluationResult,
     EvaluationSplit,
     StagedDataset,
     TrainingResult,
 )
-from workflows.config import EvaluationConfig
+from workflows.config import AssetGroup, EvaluationConfig
 from workflows.resources import ComputeResource
 
 
@@ -32,7 +32,7 @@ def _record_evaluation_metadata(
     )
 
 
-@asset(group_name="evaluation")
+@asset(group_name=AssetGroup.EVALUATION.value)
 def validation_evaluation(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,
@@ -60,7 +60,7 @@ def validation_evaluation(
     return result
 
 
-@asset(group_name="evaluation")
+@asset(group_name=AssetGroup.EVALUATION.value)
 def test_evaluation(
     context: AssetExecutionContext,
     staged_dataset: StagedDataset,

@@ -6,12 +6,16 @@ from dagster import AssetExecutionContext, MetadataValue, asset
 
 from canopy.data.spacenet2 import DEFAULT_BLOCK_SIZE_M, prepare_spacenet2
 from canopy.training.config import load_experiment_config
-from workflows.backends import PreparedSnapshot, StagedDataset
-from workflows.config import DatasetConfig, resolve_experiment_config_path
+from workflows.backends.protocol import PreparedSnapshot, StagedDataset
+from workflows.config import (
+    AssetGroup,
+    DatasetConfig,
+    resolve_experiment_config_path,
+)
 from workflows.resources import ComputeResource
 
 
-@asset(group_name="data")
+@asset(group_name=AssetGroup.DATA.value)
 def spacenet2_snapshot(
     context: AssetExecutionContext,
     config: DatasetConfig,
@@ -71,7 +75,7 @@ def spacenet2_snapshot(
     return snapshot
 
 
-@asset(group_name="data")
+@asset(group_name=AssetGroup.DATA.value)
 def staged_dataset(
     context: AssetExecutionContext,
     spacenet2_snapshot: PreparedSnapshot,

@@ -1,5 +1,6 @@
-"""Typed Dagster configuration schemas for Canopy workflows."""
+"""Consolidated workflow defaults, enums, and Dagster configuration schemas."""
 
+from enum import StrEnum
 from pathlib import Path
 
 from dagster import Config
@@ -10,9 +11,39 @@ from canopy.data.spacenet2 import (
     DEFAULT_VALIDATION_FRACTION,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from workflows.backends.protocol import (
+    BackendType,
+    DeviceType,
+    EvaluationSplit,
+    ModalAction,
+)
+
+
+class AssetGroup(StrEnum):
+    """Dagster UI asset groups for Canopy workflows."""
+
+    DATA = "data"
+    TRAINING = "training"
+    EVALUATION = "evaluation"
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EXPERIMENTS_DIR = PROJECT_ROOT / "configs" / "experiments"
+
+DEFAULT_BACKEND = BackendType.LOCAL
+DEFAULT_DEVICE = DeviceType.CPU
+DEFAULT_RUNS_DIR = Path("runs")
+DEFAULT_VOLUME_NAME = "canopy-spacenet"
+
+DEFAULT_DATASET_NAME = "paris-full-1km"
+DEFAULT_AOI = "AOI_3_Paris"
+DEFAULT_PREPARED_DIR = "data/spacenet/prepared"
+DEFAULT_EXPERIMENT_CONFIG = "spacenet2-unet-baseline.toml"
+
+DEFAULT_MODAL_ACTION = ModalAction.TRAIN
+DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
+DEFAULT_MODAL_CONFIG = DEFAULT_EXPERIMENT_CONFIG
+DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 
 
 def resolve_experiment_config_path(config_ref: str) -> Path:
@@ -40,12 +71,6 @@ def resolve_experiment_config_path(config_ref: str) -> Path:
         f"Experiment config not found: {config_ref!r} "
         f"(checked direct path and {DEFAULT_EXPERIMENTS_DIR})"
     )
-
-
-DEFAULT_DATASET_NAME = "paris-full-1km"
-DEFAULT_AOI = "AOI_3_Paris"
-DEFAULT_PREPARED_DIR = "data/spacenet/prepared"
-DEFAULT_EXPERIMENT_CONFIG = "spacenet2-unet-baseline.toml"
 
 
 class DatasetConfig(Config):

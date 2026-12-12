@@ -6,9 +6,7 @@ import json
 from pathlib import Path
 
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
-from workflows.backends import (
-    DEFAULT_DEVICE,
-    DEFAULT_RUNS_DIR,
+from workflows.backends.protocol import (
     BackendType,
     DeviceType,
     EvaluationResult,
@@ -18,6 +16,7 @@ from workflows.backends import (
     read_evaluation_result,
     read_training_result,
 )
+from workflows.config import DEFAULT_DEVICE, DEFAULT_RUNS_DIR
 
 
 class LocalBackend:

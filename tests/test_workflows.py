@@ -11,8 +11,13 @@ import pytest
 from dagster import DagsterInstance, FilesystemIOManager
 
 from workflows import defs
-from workflows.backends import BackendType, DeviceType, EvaluationSplit, StagedDataset
 from workflows.backends.modal import ModalBackend
+from workflows.backends.protocol import (
+    BackendType,
+    DeviceType,
+    EvaluationSplit,
+    StagedDataset,
+)
 from workflows.resources import ComputeResource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
