@@ -18,15 +18,6 @@ from workflows.backends.protocol import (
     ModalAction,
 )
 
-
-class AssetGroup(StrEnum):
-    """Dagster UI asset groups for Canopy workflows."""
-
-    DATA = "data"
-    TRAINING = "training"
-    EVALUATION = "evaluation"
-
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EXPERIMENTS_DIR = PROJECT_ROOT / "configs" / "experiments"
 
@@ -44,6 +35,14 @@ DEFAULT_MODAL_ACTION = ModalAction.TRAIN
 DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
 DEFAULT_MODAL_CONFIG = DEFAULT_EXPERIMENT_CONFIG
 DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
+
+
+class AssetGroup(StrEnum):
+    """Dagster UI asset groups for Canopy workflows."""
+
+    DATA = "data"
+    TRAINING = "training"
+    EVALUATION = "evaluation"
 
 
 def resolve_experiment_config_path(config_ref: str) -> Path:
