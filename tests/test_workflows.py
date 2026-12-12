@@ -103,7 +103,15 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
         resolve_experiment_config_path("spacenet2-unet-baseline")
     )
     assert baseline_settings.dataset_name == "paris-full-1km"
+    assert baseline_settings.max_tiles is None
     assert baseline_settings.backend is BackendType.MODAL
+
+    pilot_settings = load_workflow_experiment_settings(
+        resolve_experiment_config_path("spacenet2-unet-pilot-128")
+    )
+    assert pilot_settings.dataset_name == "paris-pilot-128"
+    assert pilot_settings.max_tiles == 128
+    assert pilot_settings.backend is BackendType.MODAL
 
 
 @pytest.mark.integration

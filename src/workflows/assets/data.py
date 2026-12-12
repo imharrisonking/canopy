@@ -33,6 +33,11 @@ def spacenet2_snapshot(
     dataset_name = (
         config.dataset_name or workflow_settings.dataset_name or experiment_name
     )
+    max_tiles = (
+        config.max_tiles
+        if config.max_tiles is not None
+        else workflow_settings.max_tiles
+    )
     experiment_config = load_experiment_config(config_path)
     block_size_m = float(
         experiment_config["dataset"].get("block_size_m", DEFAULT_BLOCK_SIZE_M)
@@ -58,7 +63,7 @@ def spacenet2_snapshot(
             validation_fraction=config.validation_fraction,
             test_fraction=config.test_fraction,
             seed=config.seed,
-            max_tiles=config.max_tiles,
+            max_tiles=max_tiles,
         )
 
     counts = {

@@ -40,6 +40,7 @@ base_channels = 16                 # integer >= 1 (width of first U-Net stage)
 
 [dataset]
 name = "paris-full-1km"            # optional logical snapshot name shared across experiments
+# max_tiles = 128                  # optional int >= 3; stratified subset cap for diagnostic pilots
 image_scale = 2047.0               # float > 0; divides raw RGB digital numbers
 block_size_m = 1000.0              # optional float > 0; must match manifest spatial_split.block_size_m
 batch_size = 2                     # integer >= 1

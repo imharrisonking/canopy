@@ -9,7 +9,8 @@ architecture = "unet"
 base_channels = 16
 
 [dataset]
-name = "paris-full-1km"
+name = "paris-pilot-128"
+max_tiles = 128
 image_scale = 2047.0
 block_size_m = 1000.0
 batch_size = 2

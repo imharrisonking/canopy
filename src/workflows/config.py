@@ -50,21 +50,23 @@ class AssetGroup(StrEnum):
 
 @dataclass(frozen=True)
 class WorkflowExperimentSettings:
-    """Workflow-level dataset name and compute defaults read from an experiment TOML.
+    """Workflow-level dataset and compute defaults read from an experiment TOML.
 
     Attributes:
         dataset_name: Optional logical dataset name under ``dataset.name``.
+        max_tiles: Optional stratified tile cap under ``dataset.max_tiles``.
         backend: Execution backend from ``[compute].backend`` (defaults to ``local``).
         device: Local PyTorch device from ``[compute].device`` (defaults to ``cpu``).
     """
 
     dataset_name: str | None
+    max_tiles: int | None
     backend: BackendType
     device: DeviceType
 
 
 def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSettings:
-    """Read optional workflow settings (``dataset.name`` and ``[compute]``) from TOML.
+    """Read optional workflow settings (``dataset.name``, ``dataset.max_tiles``, ``[compute]``).
 
     Core ``canopy.training.config`` validates the portable ML sections and remains
     unaware of orchestrator or cloud provider settings.
@@ -73,11 +75,12 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
         config_path: Resolved path to a versioned experiment TOML file.
 
     Returns:
-        Parsed dataset name and compute backend/device defaults.
+        Parsed dataset name, optional tile cap, and compute backend/device defaults.
 
     Raises:
-        TypeError: If ``dataset.name`` or ``[compute]`` fields have invalid types.
-        ValueError: If ``dataset.name`` is empty or compute enum values are invalid.
+        TypeError: If ``dataset`` or ``[compute]`` fields have invalid types.
+        ValueError: If ``dataset.name`` is empty, ``max_tiles < 3``, or compute
+            enum values are invalid.
     """
     with config_path.open("rb") as stream:
         raw: object = tomllib.load(stream)
@@ -85,12 +88,21 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
         raise TypeError("Experiment config must be a TOML table")
 
     dataset_name: str | None = None
+    max_tiles: int | None = None
     dataset_section = raw.get("dataset")
-    if isinstance(dataset_section, dict) and "name" in dataset_section:
-        raw_name = dataset_section["name"]
-        if not isinstance(raw_name, str) or not raw_name.strip():
-            raise ValueError("dataset.name must be a non-empty string")
-        dataset_name = raw_name
+    if isinstance(dataset_section, dict):
+        if "name" in dataset_section:
+            raw_name = dataset_section["name"]
+            if not isinstance(raw_name, str) or not raw_name.strip():
+                raise ValueError("dataset.name must be a non-empty string")
+            dataset_name = raw_name
+        if "max_tiles" in dataset_section:
+            raw_max_tiles = dataset_section["max_tiles"]
+            if isinstance(raw_max_tiles, bool) or not isinstance(raw_max_tiles, int):
+                raise TypeError("dataset.max_tiles must be an integer")
+            if raw_max_tiles < 3:
+                raise ValueError("dataset.max_tiles must be at least three")
+            max_tiles = raw_max_tiles
 
     backend = DEFAULT_BACKEND
     device = DEFAULT_DEVICE
@@ -111,6 +123,7 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
 
     return WorkflowExperimentSettings(
         dataset_name=dataset_name,
+        max_tiles=max_tiles,
         backend=backend,
         device=device,
     )
