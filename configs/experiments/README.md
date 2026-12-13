@@ -39,6 +39,8 @@ architecture = "unet"              # currently only "unet"
 base_channels = 16                 # integer >= 1 (width of first U-Net stage)
 
 [dataset]
+name = "paris-full-1km"            # optional logical snapshot name shared across experiments
+# max_tiles = 128                  # optional int >= 3; stratified subset cap for diagnostic pilots
 image_scale = 2047.0               # float > 0; divides raw RGB digital numbers
 block_size_m = 1000.0              # optional float > 0; must match manifest spatial_split.block_size_m
 batch_size = 2                     # integer >= 1
@@ -54,6 +56,10 @@ weight_decay = 0.0001              # optional float >= 0
 positive_weight = 10.0             # float > 0; foreground class weight in BCE loss
 threshold = 0.5                    # float in [0, 1]; probability threshold for foreground mask
 checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpoint.pt writes
+
+[compute]                          # optional; read by Dagster workflows (ignored by canopy CLI)
+backend = "modal"                  # "local" or "modal"
+# device = "cpu"                   # optional local PyTorch device when backend = "local"
 ```
 
 ### Important rules

@@ -1,6 +1,6 @@
-"""Run Canopy's existing train/evaluate workflows on Modal GPUs.
+"""Modal GPU backend and remote worker definitions for Canopy workflows.
 
-This file is a provider adapter: model architecture, datasets, optimization,
+This module is a provider adapter: model architecture, datasets, optimization,
 checkpoints, metrics, and figures remain implemented in ``src/canopy``.
 """
 
@@ -10,30 +10,54 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 import modal
 
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from workflows.backends.protocol import (
+    BackendType,
+    DeviceType,
+    EvaluationResult,
+    EvaluationSplit,
+    ModalAction,
+    StagedDataset,
+    TrainingResult,
+    read_evaluation_result,
+    read_training_result,
+)
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+MODAL_APP_NAME = "canopy-spacenet-training"
+MODAL_PYTHON_VERSION = "3.15"
+MODAL_UV_VERSION = "0.13.13"
+MODAL_GPU = "A10"
+MODAL_CPU_CORES = 2
+MODAL_MEMORY_MIB = 16384
 REMOTE_PROJECT_ROOT = Path("/root/canopy")
 REMOTE_CONFIG_ROOT = REMOTE_PROJECT_ROOT / "configs" / "experiments"
+DEFAULT_RUNS_DIR = Path("runs")
 VOLUME_NAME = "canopy-spacenet"
 VOLUME_ROOT = Path("/mnt/canopy")
 VOLUME = modal.Volume.from_name(VOLUME_NAME, version=2)
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
+DEFAULT_MODAL_ACTION = ModalAction.TRAIN
+DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
+DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
+DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 
 IMAGE = (
-    modal.Image.debian_slim(python_version="3.15")
+    modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
     .apt_install("libexpat1")
     .uv_sync(
         uv_project_dir=str(PROJECT_ROOT),
         extras=["training"],
-        uv_version="0.13.13",
+        uv_version=MODAL_UV_VERSION,
     )
     .add_local_python_source("canopy", copy=True)
     .add_local_dir(
@@ -43,7 +67,7 @@ IMAGE = (
     )
 )
 
-app = modal.App("canopy-spacenet-training")
+app = modal.App(MODAL_APP_NAME)
 logger = logging.getLogger(__name__)
 
 
@@ -175,9 +199,9 @@ def _git_revision() -> str:
 
 @app.function(
     image=IMAGE,
-    gpu="A10",
-    cpu=2,
-    memory=16384,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
     timeout=PILOT_TRAIN_TIMEOUT_SECONDS,
     volumes={str(VOLUME_ROOT): VOLUME},
 )
@@ -229,7 +253,6 @@ def train_remote(
     resume_checkpoint = _latest_checkpoint(run_root)
     if resume_checkpoint is not None:
         logger.info("Found resume checkpoint: %s", resume_checkpoint)
-    if resume_checkpoint is not None:
         checkpoint = torch.load(
             resume_checkpoint, map_location="cpu", weights_only=True
         )
@@ -260,7 +283,8 @@ def train_remote(
     os.environ["CANOPY_GIT_REVISION"] = source_revision
     os.environ["CANOPY_CLOUD_PROVIDER"] = "modal"
     os.environ["CANOPY_CLOUD_COMPUTE"] = (
-        "gpu=A10; cpu=2 physical cores; memory=16384 MiB; region=Modal default"
+        f"gpu={MODAL_GPU}; cpu={MODAL_CPU_CORES} physical cores; "
+        f"memory={MODAL_MEMORY_MIB} MiB; region=Modal default"
     )
 
     def persist_checkpoint(checkpoint_path: Path) -> None:
@@ -271,7 +295,7 @@ def train_remote(
     run_dir = train_model(
         manifest_path,
         config_path,
-        device_name="cuda",
+        device_name=DeviceType.CUDA,
         runs_dir=run_root,
         resume_checkpoint=resume_checkpoint,
         checkpoint_callback=persist_checkpoint,
@@ -282,9 +306,9 @@ def train_remote(
 
 @app.function(
     image=IMAGE,
-    gpu="A10",
-    cpu=2,
-    memory=16384,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
     timeout=PILOT_EVALUATION_TIMEOUT_SECONDS,
     volumes={str(VOLUME_ROOT): VOLUME},
 )
@@ -327,7 +351,7 @@ def evaluate_remote(
     from canopy.training.engine import resolve_device
     from canopy.visualisation.training import render_prediction_gallery
 
-    if split not in {"validation", "test"}:
+    if split not in {EvaluationSplit.VALIDATION, EvaluationSplit.TEST}:
         raise ValueError("split must be 'validation' or 'test'")
     manifest_path = _relative_volume_path(manifest_relative_path)
     run_dir = _relative_volume_path(run_path_relative)
@@ -335,7 +359,7 @@ def evaluate_remote(
     report, examples = evaluate_checkpoint(
         manifest_path,
         run_dir / "best_model.pt",
-        device=resolve_device("cuda"),
+        device=resolve_device(DeviceType.CUDA),
         split=split,  # type: ignore[arg-type]
         gallery_count=gallery_count,
         gallery_seed=gallery_seed,
@@ -352,12 +376,12 @@ def evaluate_remote(
 
 @app.local_entrypoint()
 def main(
-    action: str = "train",
-    manifest: str = "datasets/paris-train-v1/manifest.json",
-    config: str = "spacenet2-unet-baseline.toml",
+    action: str = DEFAULT_MODAL_ACTION,
+    manifest: str = DEFAULT_MODAL_MANIFEST,
+    config: str = DEFAULT_MODAL_CONFIG,
     run_id: str = "",
     run_path: str = "",
-    split: str = "validation",
+    split: str = DEFAULT_MODAL_SPLIT,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
 ) -> None:
@@ -377,13 +401,13 @@ def main(
         ValueError: If the action is invalid or evaluation lacks a run path.
         RuntimeError: If source code is dirty or lacks Git metadata.
     """
-    if action == "train":
+    if action == ModalAction.TRAIN:
         invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         revision = _git_revision()
         print(f"Modal run ID: {invocation_id}")
         remote_run_path = train_remote.remote(manifest, config, invocation_id, revision)
         print(f"Run directory in Modal Volume: {remote_run_path}")
-    elif action == "evaluate":
+    elif action == ModalAction.EVALUATE:
         if not run_path:
             raise ValueError("--run-path is required for evaluation")
         report_path = evaluate_remote.remote(
@@ -392,3 +416,258 @@ def main(
         print(f"Evaluation report in Modal Volume: {report_path}")
     else:
         raise ValueError("action must be 'train' or 'evaluate'")
+
+
+class ModalBackend:
+    """Stage snapshots to a Modal Volume, run GPU training/eval, and sync outputs."""
+
+    def __init__(
+        self,
+        *,
+        runs_dir: Path = DEFAULT_RUNS_DIR,
+        volume_name: str = VOLUME_NAME,
+    ) -> None:
+        self.runs_dir = runs_dir
+        self.volume_name = volume_name
+
+    def _modal_cli(self) -> str:
+        """Locate the Modal CLI in the active environment."""
+        executable = shutil.which("modal")
+        if executable is None:
+            raise RuntimeError(
+                "Modal CLI is not installed; run `uv sync --extra workflows`"
+            )
+        return executable
+
+    def _read_remote_snapshot_id(self, remote_manifest_path: str) -> str | None:
+        """Read ``snapshot_id`` from an existing manifest on the Modal Volume.
+
+        Args:
+            remote_manifest_path: Volume-relative POSIX path to ``manifest.json``.
+
+        Returns:
+            The remote ``snapshot_id``, or ``None`` if the manifest is absent.
+        """
+        modal_cli = self._modal_cli()
+        with tempfile.TemporaryDirectory(prefix="canopy-modal-manifest-") as tmp_dir:
+            local_copy = Path(tmp_dir) / "manifest.json"
+            result = subprocess.run(
+                [
+                    modal_cli,
+                    "volume",
+                    "get",
+                    "--force",
+                    self.volume_name,
+                    remote_manifest_path,
+                    str(local_copy),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != 0 or not local_copy.is_file():
+                return None
+            payload = json.loads(local_copy.read_text(encoding="utf-8"))
+            snapshot_id = payload.get("snapshot_id")
+            return str(snapshot_id) if snapshot_id is not None else None
+
+    def _upload_snapshot(self, local_snapshot_dir: Path, remote_dir: str) -> None:
+        """Upload a local prepared snapshot directory into the Modal Volume."""
+        modal_cli = self._modal_cli()
+        subprocess.run(
+            [
+                modal_cli,
+                "volume",
+                "put",
+                "--force",
+                self.volume_name,
+                str(local_snapshot_dir),
+                f"/{remote_dir.lstrip('/')}",
+            ],
+            check=True,
+        )
+
+    def _download_from_volume(self, remote_path: str, local_dest: Path) -> None:
+        """Download a remote directory from the Modal Volume to ``local_dest``.
+
+        Modal CLI's ``volume get`` writes ``<remote_path.name>/...`` inside an
+        existing destination directory, so we pass ``local_dest.parent`` and
+        ensure it exists as a directory first.
+        """
+        modal_cli = self._modal_cli()
+        local_dest.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                modal_cli,
+                "volume",
+                "get",
+                "--force",
+                self.volume_name,
+                remote_path.lstrip("/"),
+                str(local_dest.parent),
+            ],
+            check=True,
+        )
+
+    def _invoke_train_remote(
+        self,
+        manifest_relative_path: str,
+        config_name: str,
+        run_id: str,
+        source_revision: str,
+    ) -> str:
+        """Invoke the remote Modal training function inside an app session."""
+        with modal.enable_output(), app.run():
+            return str(
+                train_remote.remote(
+                    manifest_relative_path,
+                    config_name,
+                    run_id,
+                    source_revision,
+                )
+            )
+
+    def _invoke_evaluate_remote(
+        self,
+        manifest_relative_path: str,
+        run_path_relative: str,
+        split: EvaluationSplit,
+        gallery_count: int,
+        gallery_seed: int,
+    ) -> str:
+        """Invoke the remote Modal evaluation function inside an app session."""
+        with modal.enable_output(), app.run():
+            return str(
+                evaluate_remote.remote(
+                    manifest_relative_path,
+                    run_path_relative,
+                    split,
+                    gallery_count,
+                    gallery_seed,
+                )
+            )
+
+    def _git_revision(self) -> str:
+        """Return the clean local Git commit hash required for Modal runs."""
+        return _git_revision()
+
+    def stage_dataset(
+        self, local_manifest_path: Path, dataset_name: str
+    ) -> StagedDataset:
+        """Ensure the prepared snapshot is on the Modal Volume without redundant uploads.
+
+        If ``datasets/<dataset_name>/manifest.json`` already exists on the Volume
+        with the same ``snapshot_id``, upload is skipped.
+
+        Args:
+            local_manifest_path: Local path to ``manifest.json``.
+            dataset_name: Logical dataset directory name under ``datasets/``.
+
+        Returns:
+            Staged dataset handle referencing the Volume manifest.
+        """
+        resolved_manifest = local_manifest_path.resolve(strict=True)
+        local_snapshot_id = str(
+            json.loads(resolved_manifest.read_text(encoding="utf-8"))["snapshot_id"]
+        )
+        remote_dir = f"datasets/{dataset_name}"
+        remote_manifest = f"{remote_dir}/manifest.json"
+        remote_snapshot_id = self._read_remote_snapshot_id(remote_manifest)
+        if remote_snapshot_id == local_snapshot_id:
+            logger.info(
+                "Skipping Modal upload for %s; remote snapshot_id=%s already matches",
+                dataset_name,
+                local_snapshot_id[:12],
+            )
+            uploaded = False
+        else:
+            logger.info(
+                "Uploading dataset %s (snapshot_id=%s) to Modal Volume %s",
+                dataset_name,
+                local_snapshot_id[:12],
+                self.volume_name,
+            )
+            self._upload_snapshot(resolved_manifest.parent, remote_dir)
+            uploaded = True
+
+        return StagedDataset(
+            snapshot_id=local_snapshot_id,
+            dataset_name=dataset_name,
+            local_manifest=resolved_manifest,
+            execution_manifest=remote_manifest,
+            backend=BackendType.MODAL,
+            uploaded=uploaded,
+        )
+
+    def train(
+        self,
+        staged_dataset: StagedDataset,
+        config_path: Path,
+        *,
+        run_id: str | None = None,
+    ) -> TrainingResult:
+        """Run GPU training on Modal and download the resulting run folder into ``runs/``.
+
+        Args:
+            staged_dataset: Volume-staged dataset handle.
+            config_path: Versioned experiment TOML path (its basename must exist
+                in ``configs/experiments``).
+            run_id: Optional stable Modal invocation ID for resuming.
+
+        Returns:
+            Summary of the completed run with local downloaded artifacts.
+        """
+        invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        source_revision = self._git_revision()
+        remote_run_path = self._invoke_train_remote(
+            staged_dataset.execution_manifest,
+            config_path.name,
+            invocation_id,
+            source_revision,
+        )
+        run_folder_name = PurePosixPath(remote_run_path).name
+        local_run_dir = (self.runs_dir / run_folder_name).resolve()
+        self._download_from_volume(remote_run_path, local_run_dir)
+        return read_training_result(
+            local_run_dir,
+            execution_run_path=remote_run_path,
+            backend=BackendType.MODAL,
+        )
+
+    def evaluate(
+        self,
+        staged_dataset: StagedDataset,
+        training_result: TrainingResult,
+        *,
+        split: EvaluationSplit,
+        gallery_count: int = DEFAULT_GALLERY_COUNT,
+        gallery_seed: int = DEFAULT_GALLERY_SEED,
+    ) -> EvaluationResult:
+        """Evaluate on Modal and download the split report and gallery into ``runs/``.
+
+        Args:
+            staged_dataset: Volume-staged dataset handle.
+            training_result: Completed Modal training run.
+            split: ``validation`` or ``test``.
+            gallery_count: Maximum tiles to include in the prediction gallery.
+            gallery_seed: Seed for deterministic foreground/empty gallery sampling.
+
+        Returns:
+            Evaluation metrics and local downloaded artifact paths.
+        """
+        remote_report_path = self._invoke_evaluate_remote(
+            staged_dataset.execution_manifest,
+            training_result.execution_run_path,
+            split,
+            gallery_count,
+            gallery_seed,
+        )
+        remote_eval_dir = str(PurePosixPath(remote_report_path).parent)
+        local_eval_dir = training_result.local_run_dir / "evaluation" / split
+        self._download_from_volume(remote_eval_dir, local_eval_dir)
+        return read_evaluation_result(
+            local_eval_dir / "metrics.json",
+            execution_report_path=remote_report_path,
+            split=split,
+            backend=BackendType.MODAL,
+        )
