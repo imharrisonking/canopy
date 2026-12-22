@@ -117,6 +117,15 @@ Evaluation writes micro-aggregated foreground IoU, precision, recall and Dice ov
 
 Open `prediction-gallery-preview-01.jpg` first. Each 4800 × 4800 JPEG shows up to four tiles in four columns; the default 16-tile gallery has four pages. No combined prediction PNG is generated.
 
+### Local host resource guards
+
+To prevent low-memory or low-CPU machines from swap-thrashing or filling disk on accidental full-AOI local runs, `canopy prepare-spacenet2`, `canopy train`, and `canopy evaluate` run preflight checks before touching raster data or allocating models:
+
+- Smoke-scale runs (such as the four-tile fixture and `spacenet2-unet-smoke.toml`) and CUDA/MPS runs proceed without interruption.
+- Larger local preparations (`> 32` tiles) require at least 4 GiB available RAM and `max(2.5 × source size, 4 GiB)` free disk space.
+- Larger local CPU training runs (`> 16` tiles, `> 2` epochs, or `base_channels > 8`) require at least 8 GiB available RAM and 4 CPUs; larger local CPU evaluations (`> 16` tiles) require at least 4 GiB available RAM.
+- Pass `--allow-heavy-local` on any of those CLI subcommands (or set `allow_heavy_local: true` in Dagster Launchpad) to override a block intentionally, or run full experiments on Modal.
+
 ### Dagster workflow UI
 
 To run preparation, staging, training, and validation end-to-end with Dagster (locally on CPU/GPU or remotely on Modal), install the `workflows` extra (which includes `training`) and launch the UI:

@@ -95,6 +95,7 @@ ops:
       labels_dir: data/raw-inputs/spacenet2/paris-tiny/geojson_buildings
       prepared_dir: data/spacenet/prepared
       reuse_existing: true
+      allow_heavy_local: false # set true to override RAM/disk guard for large local prep
   validation_evaluation:
     config:
       gallery_count: 16
@@ -106,6 +107,7 @@ resources:
       device: cpu # optional override when backend is "local"
       runs_dir: runs
       volume_name: canopy-spacenet
+      allow_heavy_local: false # set true to override CPU/RAM guard on LocalBackend
 ```
 
 ### Example run config (`evaluate_test_job`, manual only)
@@ -127,6 +129,7 @@ resources:
       device: cpu
       runs_dir: runs
       volume_name: canopy-spacenet
+      allow_heavy_local: false
 ```
 
 ## Modal backend behaviour

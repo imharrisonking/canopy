@@ -22,6 +22,7 @@ from canopy.evaluation.policy import (
     GALLERY_SELECTION_STRATEGY,
 )
 from canopy.models.unet import UNet
+from canopy.resources import check_local_evaluation_resources
 from canopy.training.config import (
     ExperimentConfig,
     validate_experiment_config,
@@ -221,6 +222,7 @@ def evaluate_checkpoint(
     split: Literal["validation", "test"],
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
+    allow_heavy_local: bool = False,
 ) -> tuple[EvaluationReport, list[PredictionExample]]:
     """Load a saved best model and evaluate it without running training.
 
@@ -235,12 +237,15 @@ def evaluate_checkpoint(
         split: Validation split, or frozen test split after model selection.
         gallery_count: Maximum number of examples to return for review.
         gallery_seed: Seed used to sample foreground and empty tiles reproducibly.
+        allow_heavy_local: Bypass the host resource guard for large local CPU runs.
 
     Returns:
         A report containing snapshot/checkpoint provenance and aggregate
         metrics, plus examples for an optional prediction gallery.
 
     Raises:
+        ResourceGuardError: If a non-smoke CPU evaluation exceeds safe host
+            memory limits and ``allow_heavy_local`` is ``False``.
         ValueError: If run metadata, configuration, or split inputs are invalid.
         OSError: If the manifest, checkpoint, config, or raster files cannot be read.
     """
@@ -275,6 +280,11 @@ def evaluate_checkpoint(
         dataset.snapshot_id,
         split,
         len(dataset),
+    )
+    check_local_evaluation_resources(
+        device_type=device.type,
+        tile_count=len(dataset),
+        allow_heavy_local=allow_heavy_local,
     )
     model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
     state_dict = torch.load(checkpoint_path, map_location=device, weights_only=True)

@@ -16,6 +16,7 @@ from workflows.backends.protocol import (
     TrainingResult,
 )
 from workflows.config import (
+    DEFAULT_ALLOW_HEAVY_LOCAL,
     DEFAULT_BACKEND,
     DEFAULT_DEVICE,
     DEFAULT_RUNS_DIR,
@@ -35,12 +36,14 @@ class ComputeResource(ConfigurableResource):
         device: Optional override for the local PyTorch device.
         runs_dir: Local parent directory for saved or downloaded run outputs.
         volume_name: Persistent Modal Volume name when using ``BackendType.MODAL``.
+        allow_heavy_local: Bypass host resource guards for local CPU runs.
     """
 
     backend: BackendType | None = None
     device: DeviceType | None = None
     runs_dir: str = str(DEFAULT_RUNS_DIR)
     volume_name: str = DEFAULT_VOLUME_NAME
+    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL
 
     def create_backend(
         self,
@@ -55,6 +58,7 @@ class ComputeResource(ConfigurableResource):
             return LocalBackend(
                 device=selected_device,
                 runs_dir=Path(self.runs_dir),
+                allow_heavy_local=self.allow_heavy_local,
             )
         from workflows.backends.modal import ModalBackend
 

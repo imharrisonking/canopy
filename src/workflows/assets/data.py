@@ -64,6 +64,7 @@ def spacenet2_snapshot(
             test_fraction=config.test_fraction,
             seed=config.seed,
             max_tiles=max_tiles,
+            allow_heavy_local=config.allow_heavy_local,
         )
 
     counts = {
