@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0](https://github.com/imharrisonking/canopy/compare/v0.3.0...v0.4.0) (2026-12-13)
+
+
+### Features
+
+* **workflows:** add Dagster orchestration and composed compute backends ([a970efd](https://github.com/imharrisonking/canopy/commit/a970efd58a27fb1aa33dbecdfe6e27d89f281850))
+* **workflows:** add Dagster orchestration and composed compute backends ([8bc864d](https://github.com/imharrisonking/canopy/commit/8bc864d30682eddec290ce14e64273df3b1c8a94))
+* **workflows:** partition Dagster assets by discovered experiment configs ([477fc70](https://github.com/imharrisonking/canopy/commit/477fc700b3b69ddb9a7c7518f8f44929977cdfe2))
+* **workflows:** read dataset.name and compute backend from experiment TOMLs ([620a22b](https://github.com/imharrisonking/canopy/commit/620a22bd390275adaa27b81a81b1cd8d2b6f97ba))
+* **workflows:** support dataset.max_tiles in pilot experiment TOMLs ([27e36ad](https://github.com/imharrisonking/canopy/commit/27e36adfeb3ccfe81e4bf071d367b11482eeb336))
+
+
+### Bug Fixes
+
+* **workflows:** fix Modal volume download directory target and enable live output ([d65c392](https://github.com/imharrisonking/canopy/commit/d65c392afb3518524f4905a39daefca8885106c3))
+* **workflows:** keep Modal import chain free of Dagster ([ddd7a2d](https://github.com/imharrisonking/canopy/commit/ddd7a2de41938725e9d4f932396d6c990fd2d8b6))
+
+
+### Documentation
+
+* **workflows:** add src/workflows/README.md and clarify experiment partition workflow ([cf0caeb](https://github.com/imharrisonking/canopy/commit/cf0caeb6092ba88a0bef81fc456abc19b09168fc))
+
 ## [0.3.0](https://github.com/imharrisonking/canopy/compare/v0.2.0...v0.3.0) (2026-12-12)
 
 
