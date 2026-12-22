@@ -22,6 +22,7 @@ from canopy.data.spacenet2 import (
     DEFAULT_GALLERY_COUNT as DEFAULT_PREPARATION_GALLERY_COUNT,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
 
 
 def _train(args: argparse.Namespace) -> int:
@@ -52,6 +53,7 @@ def _train(args: argparse.Namespace) -> int:
             device_name=args.device,
             runs_dir=args.runs_dir,
             resume_checkpoint=args.resume_checkpoint,
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
     except (OSError, TypeError, ValueError, RuntimeError) as error:
         print(f"canopy: {error}", file=sys.stderr)
@@ -91,7 +93,6 @@ def _evaluate(args: argparse.Namespace) -> int:
     try:
         checkpoint = args.checkpoint.resolve(strict=True)
         output_dir = args.output_dir or checkpoint.parent / "evaluation" / args.split
-        output_dir.mkdir(parents=True, exist_ok=True)
         report, examples = evaluate_checkpoint(
             args.manifest,
             checkpoint,
@@ -99,7 +100,9 @@ def _evaluate(args: argparse.Namespace) -> int:
             split=args.split,
             gallery_count=args.gallery_count,
             gallery_seed=args.gallery_seed,
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
+        output_dir.mkdir(parents=True, exist_ok=True)
         report_path = output_dir / "metrics.json"
         report_path.write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -162,8 +165,15 @@ def _prepare_spacenet2(args: argparse.Namespace) -> int:
             seed=args.seed,
             gallery_count=args.gallery_count,
             max_tiles=args.max_tiles,
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
-    except (OSError, SpaceNetPreparationError, TypeError, ValueError) as error:
+    except (
+        OSError,
+        ResourceGuardError,
+        SpaceNetPreparationError,
+        TypeError,
+        ValueError,
+    ) as error:
         print(f"canopy: {error}", file=sys.stderr)
         return 2
 
@@ -232,6 +242,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="deterministically sample across splits for a quick local preparation run",
     )
+    prepare.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host RAM and disk resource guard",
+    )
     prepare.set_defaults(handler=_prepare_spacenet2)
 
     train = subcommands.add_parser("train", help="train the SpaceNet 2 U-Net baseline")
@@ -240,6 +255,11 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--device", required=True, choices=("cpu", "mps", "cuda"))
     train.add_argument("--runs-dir", type=Path, default=Path("runs"))
     train.add_argument("--resume-checkpoint", type=Path)
+    train.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host resource guard for heavy CPU training",
+    )
     train.set_defaults(handler=_train)
 
     evaluate = subcommands.add_parser(
@@ -254,6 +274,11 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--output-dir", type=Path)
     evaluate.add_argument("--gallery-count", type=int, default=DEFAULT_GALLERY_COUNT)
     evaluate.add_argument("--gallery-seed", type=int, default=DEFAULT_GALLERY_SEED)
+    evaluate.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host resource guard for heavy CPU evaluation",
+    )
     evaluate.set_defaults(handler=_evaluate)
     return parser
 

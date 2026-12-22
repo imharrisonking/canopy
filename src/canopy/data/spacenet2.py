@@ -33,6 +33,7 @@ from canopy.data.spacenet_tiles import (
     find_tile_pairs,
     tile_id_from_name,
 )
+from canopy.resources import check_local_preparation_resources
 from canopy.visualisation.data import (
     render_label_gallery,
     render_satellite_split_map,
@@ -72,6 +73,7 @@ def prepare_spacenet2(
     seed: int = DEFAULT_SEED,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     max_tiles: int | None = None,
+    allow_heavy_local: bool = False,
 ) -> SnapshotManifest:
     """Create a portable SpaceNet 2 snapshot with geographically grouped splits.
 
@@ -94,11 +96,14 @@ def prepare_spacenet2(
         seed: Seed used for stable split assignment and preview selection.
         gallery_count: Maximum number of samples rendered in the label gallery.
         max_tiles: Optional maximum tile count for a stratified local subset.
+        allow_heavy_local: Bypass the host resource guard for large local runs.
 
     Returns:
         The complete snapshot manifest written to ``manifest.json``.
 
     Raises:
+        ResourceGuardError: If host RAM or free disk falls below safe thresholds
+            for a non-smoke local preparation and ``allow_heavy_local`` is ``False``.
         SpaceNetPreparationError: If inputs are invalid, no safe spatial split
             can be formed, or the output path already exists.
         OSError: If source data cannot be read or snapshot files cannot be written.
@@ -117,6 +122,13 @@ def prepare_spacenet2(
     )
     aoi = canonical_aoi(aoi)
     pairs = find_tile_pairs(images_dir, labels_dir, aoi, image_product)
+    planned_tiles = min(max_tiles, len(pairs)) if max_tiles is not None else len(pairs)
+    check_local_preparation_resources(
+        tile_count=planned_tiles,
+        estimated_source_bytes=_estimate_source_bytes(pairs, planned_tiles),
+        output_dir=output_dir,
+        allow_heavy_local=allow_heavy_local,
+    )
     image_crs, split_crs = resolve_snapshot_crs(pairs[0])
     metadata = inspect_tiles_for_split(pairs, block_size_m, image_crs, split_crs)
 
@@ -328,6 +340,19 @@ def _format_source_archive_name(aoi: str, source_split: str) -> str:
     if source_split == "train":
         return f"SN2_buildings_train_{normalized}.tar.gz"
     return f"{normalized}_Test_public.tar.gz"
+
+
+def _estimate_source_bytes(pairs: list[TileSource], planned_tiles: int) -> int:
+    """Estimate combined source imagery and label bytes for ``planned_tiles``."""
+    if not pairs or planned_tiles <= 0:
+        return 0
+    total_bytes = sum(
+        pair.image_path.stat().st_size + pair.label_path.stat().st_size
+        for pair in pairs
+    )
+    if planned_tiles >= len(pairs):
+        return total_bytes
+    return round(total_bytes * (planned_tiles / len(pairs)))
 
 
 def _copy_and_hash(source: Path, destination: Path) -> str:

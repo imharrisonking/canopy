@@ -16,7 +16,11 @@ from workflows.backends.protocol import (
     read_evaluation_result,
     read_training_result,
 )
-from workflows.config import DEFAULT_DEVICE, DEFAULT_RUNS_DIR
+from workflows.config import (
+    DEFAULT_ALLOW_HEAVY_LOCAL,
+    DEFAULT_DEVICE,
+    DEFAULT_RUNS_DIR,
+)
 
 
 class LocalBackend:
@@ -27,9 +31,11 @@ class LocalBackend:
         *,
         device: DeviceType = DEFAULT_DEVICE,
         runs_dir: Path = DEFAULT_RUNS_DIR,
+        allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL,
     ) -> None:
         self.device = device
         self.runs_dir = runs_dir
+        self.allow_heavy_local = allow_heavy_local
 
     def stage_dataset(
         self, local_manifest_path: Path, dataset_name: str
@@ -79,6 +85,7 @@ class LocalBackend:
             config_path=config_path,
             device_name=self.device,
             runs_dir=self.runs_dir,
+            allow_heavy_local=self.allow_heavy_local,
         )
         return read_training_result(
             run_dir,
@@ -112,7 +119,6 @@ class LocalBackend:
         from canopy.visualisation.training import render_prediction_gallery
 
         output_dir = training_result.local_run_dir / "evaluation" / split
-        output_dir.mkdir(parents=True, exist_ok=True)
         report, examples = evaluate_checkpoint(
             staged_dataset.local_manifest,
             training_result.local_run_dir / "best_model.pt",
@@ -120,7 +126,9 @@ class LocalBackend:
             split=split,
             gallery_count=gallery_count,
             gallery_seed=gallery_seed,
+            allow_heavy_local=self.allow_heavy_local,
         )
+        output_dir.mkdir(parents=True, exist_ok=True)
         report_path = output_dir / "metrics.json"
         report_path.write_text(
             json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"

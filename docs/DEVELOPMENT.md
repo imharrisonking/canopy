@@ -13,6 +13,15 @@ Use the [root README](../README.md) to get running, the [project map](CONTENTS.m
 
 Create linked worktrees under the root checkout's ignored `.worktrees/` directory, following the [worktree conventions in `AGENTS.md`](../AGENTS.md). After the PR for a worktree has merged, check its Git status and preserve or move any ignored local datasets, checkpoints, or run outputs that are still needed **before** removing the checkout with `git worktree remove <path>`; removal deletes those local files with the worktree. Then remove the merged local branch if it remains, unless it is the active branch or is needed elsewhere. Never use broad cleanup commands to remove worktrees or their data.
 
+## Local host resource guards
+
+`src/canopy/resources.py` runs standard-library preflight checks before heavy local data preparation, CPU training, or CPU evaluation so constrained development hosts fail fast with `ResourceGuardError` instead of exhausting RAM or disk:
+
+- **Preparation (`prepare_spacenet2`):** `<= 32` tiles only check that free disk covers `2.5 × source size`; larger local preparations also require `>= 4 GiB` available RAM and `>= 4 GiB` free disk.
+- **CPU training (`train_model` on `cpu`):** smoke runs (`<= 16` tiles, `<= 2` epochs, `base_channels <= 8`) and all CUDA/MPS runs are exempt; larger CPU runs require `>= 8 GiB` available RAM and `>= 4` CPUs.
+- **CPU evaluation (`evaluate_checkpoint` on `cpu`):** smoke splits (`<= 16` tiles) and CUDA/MPS runs are exempt; larger CPU evaluations require `>= 4 GiB` available RAM.
+- **Override:** pass `--allow-heavy-local` on the CLI, `allow_heavy_local=True` in Python calls, or `allow_heavy_local: true` in Dagster's `DatasetConfig` / `ComputeResource`. There is intentionally no ambient environment-variable bypass.
+
 ## Keep the map useful
 
 Update the relevant manual page alongside the code when you change what a term means, what a stage promises, or how to judge the output. For example, adding a new mask class changes the footprint page; altering how tiles are held out changes the testing page. A helper rename that changes none of those things usually needs no manual edit.

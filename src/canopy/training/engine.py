@@ -16,6 +16,7 @@ from torch import nn
 from canopy.evaluation.metrics import BinaryCounts
 from canopy.evaluation.runner import evaluate_model
 from canopy.models.unet import UNet
+from canopy.resources import check_local_training_resources
 from canopy.training.config import (
     ExperimentConfig,
     load_experiment_config,
@@ -98,6 +99,7 @@ def train_model(
     runs_dir: Path,
     resume_checkpoint: Path | None = None,
     checkpoint_callback: Callable[[Path], None] | None = None,
+    allow_heavy_local: bool = False,
 ) -> Path:
     """Train the configured binary U-Net and save a traceable run directory.
 
@@ -113,11 +115,14 @@ def train_model(
         resume_checkpoint: Optional latest checkpoint from an existing run.
         checkpoint_callback: Optional storage hook called after each resume
             checkpoint is written.
+        allow_heavy_local: Bypass the host resource guard for large local CPU runs.
 
     Returns:
         The run directory containing configs, metadata, history, and weights.
 
     Raises:
+        ResourceGuardError: If a non-smoke CPU run exceeds safe host limits and
+            ``allow_heavy_local`` is ``False``.
         TrainingError: If the selected device is unavailable or resume state
             does not match the requested run.
         ValueError: If the config, manifest, or data splits are invalid.
@@ -145,6 +150,13 @@ def train_model(
         train_dataset.snapshot_id,
         len(train_dataset),
         len(validation_dataset),
+    )
+    check_local_training_resources(
+        device_type=device.type,
+        tile_count=len(train_dataset) + len(validation_dataset),
+        epochs=int(config["training"]["epochs"]),
+        base_channels=int(config["model"]["base_channels"]),
+        allow_heavy_local=allow_heavy_local,
     )
 
     if resume_checkpoint is None:

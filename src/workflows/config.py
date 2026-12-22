@@ -27,6 +27,7 @@ DEFAULT_BACKEND = BackendType.LOCAL
 DEFAULT_DEVICE = DeviceType.CPU
 DEFAULT_RUNS_DIR = Path("runs")
 DEFAULT_VOLUME_NAME = "canopy-spacenet"
+DEFAULT_ALLOW_HEAVY_LOCAL = False
 
 DEFAULT_AOI = "AOI_3_Paris"
 DEFAULT_IMAGES_DIR = "data/raw-inputs/spacenet2/paris-tiny/PS-RGB"
@@ -189,6 +190,7 @@ class DatasetConfig(Config):
     seed: int = DEFAULT_SEED
     max_tiles: int | None = None
     reuse_existing: bool = True
+    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL
 
 
 class TrainingConfig(Config):
