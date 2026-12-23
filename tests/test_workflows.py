@@ -5,11 +5,11 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
-from zipfile import ZipFile
 
 import pytest
 from dagster import DagsterInstance, FilesystemIOManager
 
+from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI
 from workflows.backends.modal import ModalBackend
 from workflows.backends.protocol import (
     BackendType,
@@ -26,27 +26,6 @@ from workflows.definitions import defs
 from workflows.resources import ComputeResource
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _extract_smoke_fixture(tmp_path: Path) -> Path:
-    """Extract the committed 4-tile real SpaceNet smoke fixture into ``tmp_path``."""
-    archive_path = (
-        Path(__file__).parent
-        / "fixtures"
-        / "spacenet2"
-        / "paris-tiny"
-        / "smoke-data.zip"
-    )
-    source_root = tmp_path / "source"
-    source_root.mkdir()
-    with ZipFile(archive_path) as archive:
-        resolved_root = source_root.resolve()
-        for member in archive.infolist():
-            assert (
-                (source_root / member.filename).resolve().is_relative_to(resolved_root)
-            )
-        archive.extractall(source_root)
-    return source_root
 
 
 def test_core_package_has_no_orchestrator_or_modal_imports() -> None:
@@ -92,16 +71,19 @@ def test_modal_module_does_not_import_dagster() -> None:
 
 
 def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
-    """Verify iterative job excludes test split and test job is manual-only."""
+    """Verify raw download and test evaluation are isolated as manual-only jobs."""
+    download_job = defs.resolve_job_def("download_raw_data_job")
     train_job = defs.resolve_job_def("train_and_validate_job")
     test_job = defs.resolve_job_def("evaluate_test_job")
 
+    assert set(download_job.graph.node_names()) == {"raw_spacenet2_data"}
     assert set(train_job.graph.node_names()) == {
         "spacenet2_snapshot",
         "staged_dataset",
         "trained_model",
         "validation_evaluation",
     }
+    assert "raw_spacenet2_data" not in train_job.graph.node_names()
     assert "test_evaluation" not in train_job.graph.node_names()
     assert set(test_job.graph.node_names()) == {"test_evaluation"}
     assert list(defs.schedules or ()) == []
@@ -118,6 +100,8 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
         resolve_experiment_config_path("spacenet2-unet-smoke")
     )
     assert smoke_settings.dataset_name == "paris-tiny-smoke"
+    assert smoke_settings.aois == (SpaceNetAOI.PARIS,)
+    assert smoke_settings.raw_source is RawDataSource.SMOKE_FIXTURE
     assert smoke_settings.backend is BackendType.LOCAL
     assert smoke_settings.device is DeviceType.CPU
 
@@ -125,6 +109,8 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
         resolve_experiment_config_path("spacenet2-unet-baseline")
     )
     assert baseline_settings.dataset_name == "paris-full-1km"
+    assert baseline_settings.aois == (SpaceNetAOI.PARIS,)
+    assert baseline_settings.raw_source is RawDataSource.SPACENET_S3
     assert baseline_settings.max_tiles is None
     assert baseline_settings.backend is BackendType.MODAL
 
@@ -132,18 +118,20 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
         resolve_experiment_config_path("spacenet2-unet-pilot-128")
     )
     assert pilot_settings.dataset_name == "paris-pilot-128"
+    assert pilot_settings.aois == (SpaceNetAOI.PARIS,)
     assert pilot_settings.max_tiles == 128
     assert pilot_settings.backend is BackendType.MODAL
 
 
 @pytest.mark.integration
 def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> None:
-    """Run the full Dagster asset graph offline on CPU using the 4-tile smoke fixture."""
-    source_root = _extract_smoke_fixture(tmp_path)
+    """Run manual raw extraction, train/validate, and manual test job offline on CPU."""
+    raw_dir = tmp_path / "raw"
     prepared_dir = tmp_path / "prepared"
     runs_dir = tmp_path / "runs"
     io_dir = tmp_path / "dagster-io"
 
+    download_job = defs.resolve_job_def("download_raw_data_job")
     train_job = defs.resolve_job_def("train_and_validate_job")
     test_job = defs.resolve_job_def("evaluate_test_job")
 
@@ -151,6 +139,23 @@ def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> 
     io_manager = FilesystemIOManager(base_dir=str(io_dir))
 
     with DagsterInstance.ephemeral() as instance:
+        download_result = download_job.execute_in_process(
+            instance=instance,
+            partition_key="spacenet2-unet-smoke",
+            resources={"compute": compute_resource, "io_manager": io_manager},
+            run_config={
+                "ops": {
+                    "raw_spacenet2_data": {
+                        "config": {
+                            "raw_dir": str(raw_dir),
+                        }
+                    }
+                }
+            },
+        )
+        assert download_result.success
+        assert (raw_dir / "paris-tiny" / "PS-RGB").is_dir()
+
         train_result = train_job.execute_in_process(
             instance=instance,
             partition_key="spacenet2-unet-smoke",
@@ -159,9 +164,7 @@ def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> 
                 "ops": {
                     "spacenet2_snapshot": {
                         "config": {
-                            "aoi": "AOI_3_Paris",
-                            "images_dir": str(source_root / "PS-RGB"),
-                            "labels_dir": str(source_root / "geojson_buildings"),
+                            "raw_dir": str(raw_dir),
                             "prepared_dir": str(prepared_dir),
                         }
                     },
@@ -339,3 +342,119 @@ def test_modal_backend_uploads_and_downloads_train_and_eval_artifacts(
     assert evaluated.iou == pytest.approx(0.51)
     assert len(evaluated.gallery_pages) == 1
     assert len(downloads) == 2
+
+
+def test_modal_backend_remote_download_and_prepare_syncs_only_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Download raw AOIs and prepare snapshots on Modal, syncing only manifest + previews."""
+    backend = ModalBackend(runs_dir=tmp_path / "runs", volume_name="canopy-spacenet")
+    raw_calls: list[tuple[list[str], int]] = []
+    prepare_calls: list[tuple[str, list[str]]] = []
+
+    def fake_download_raw(
+        aois: list[str], *, max_concurrency: int
+    ) -> dict[str, object]:
+        raw_calls.append((aois, max_concurrency))
+        return {
+            "aois": aois,
+            "raw_dir": "raw",
+            "downloaded_files": 20,
+            "skipped_files": 2,
+            "downloaded_bytes": 1024,
+        }
+
+    def fake_prepare_remote(
+        dataset_name: str,
+        aois: list[str],
+        **kwargs: object,
+    ) -> dict[str, object]:
+        del kwargs
+        prepare_calls.append((dataset_name, aois))
+        return {
+            "dataset_name": dataset_name,
+            "snapshot_id": "remote-snap-999",
+            "execution_manifest": f"datasets/{dataset_name}/manifest.json",
+            "reused": False,
+        }
+
+    def fake_download_summary(dataset_name: str, local_dir: Path) -> Path:
+        local_dir.mkdir(parents=True, exist_ok=True)
+        (local_dir / "previews").mkdir(exist_ok=True)
+        (local_dir / "previews" / "split-map.png").write_bytes(b"png")
+        manifest_path = local_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(
+                {
+                    "snapshot_id": "remote-snap-999",
+                    "aoi": "AOI_3_Paris,AOI_2_Vegas",
+                    "aois": ["AOI_3_Paris", "AOI_2_Vegas"],
+                    "preparation": {"spatial_split": {"block_size_m": 1000.0}},
+                    "samples": [
+                        {"split": "train"},
+                        {"split": "validation"},
+                        {"split": "test"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return manifest_path
+
+    monkeypatch.setattr(backend, "_invoke_download_raw_remote", fake_download_raw)
+    monkeypatch.setattr(backend, "_invoke_prepare_remote", fake_prepare_remote)
+    monkeypatch.setattr(backend, "_read_remote_snapshot_id", lambda _: None)
+    monkeypatch.setattr(backend, "_download_snapshot_summary", fake_download_summary)
+
+    raw_result = backend.download_raw_data(
+        aois=(SpaceNetAOI.PARIS, SpaceNetAOI.VEGAS),
+        raw_source=RawDataSource.SPACENET_S3,
+        raw_dir=tmp_path / "unused-local-raw",
+        max_concurrency=16,
+    )
+    assert raw_calls == [(["AOI_3_Paris", "AOI_2_Vegas"], 16)]
+    assert raw_result.backend is BackendType.MODAL
+    assert raw_result.downloaded_files == 20
+
+    snapshot = backend.prepare_dataset(
+        dataset_name="paris-vegas-1km",
+        aois=(SpaceNetAOI.PARIS, SpaceNetAOI.VEGAS),
+        raw_source=RawDataSource.SPACENET_S3,
+        raw_dir=tmp_path / "unused-local-raw",
+        prepared_dir=tmp_path / "prepared",
+        block_size_m=1000.0,
+        validation_fraction=0.15,
+        test_fraction=0.15,
+        seed=42,
+        max_tiles=None,
+        reuse_existing=True,
+    )
+    assert prepare_calls == [("paris-vegas-1km", ["AOI_3_Paris", "AOI_2_Vegas"])]
+    assert snapshot.backend is BackendType.MODAL
+    assert snapshot.reused is False
+    assert snapshot.aois == ("AOI_3_Paris", "AOI_2_Vegas")
+    assert snapshot.execution_manifest == "datasets/paris-vegas-1km/manifest.json"
+    assert (
+        tmp_path / "prepared" / "paris-vegas-1km" / "previews" / "split-map.png"
+    ).is_file()
+
+    # Subsequent reuse skips prepare_remote when the remote manifest already exists.
+    prepare_calls.clear()
+    monkeypatch.setattr(
+        backend, "_read_remote_snapshot_id", lambda _: "remote-snap-999"
+    )
+    reused = backend.prepare_dataset(
+        dataset_name="paris-vegas-1km",
+        aois=(SpaceNetAOI.PARIS, SpaceNetAOI.VEGAS),
+        raw_source=RawDataSource.SPACENET_S3,
+        raw_dir=tmp_path / "unused-local-raw",
+        prepared_dir=tmp_path / "prepared",
+        block_size_m=1000.0,
+        validation_fraction=0.15,
+        test_fraction=0.15,
+        seed=42,
+        max_tiles=None,
+        reuse_existing=True,
+    )
+    assert prepare_calls == []
+    assert reused.reused is True

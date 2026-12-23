@@ -4,6 +4,8 @@ from pathlib import Path
 
 from dagster import ConfigurableResource
 
+from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
+from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.local import LocalBackend
 from workflows.backends.protocol import (
@@ -12,6 +14,8 @@ from workflows.backends.protocol import (
     EvaluationResult,
     EvaluationSplit,
     ExecutionBackend,
+    PreparedSnapshot,
+    RawDataResult,
     StagedDataset,
     TrainingResult,
 )
@@ -50,21 +54,91 @@ class ComputeResource(ConfigurableResource):
         *,
         backend: BackendType | None = None,
         device: DeviceType | None = None,
+        allow_heavy_local: bool | None = None,
     ) -> ExecutionBackend:
         """Instantiate the resolved execution backend."""
         selected_backend = self.backend or backend or DEFAULT_BACKEND
         selected_device = self.device or device or DEFAULT_DEVICE
+        resolved_allow_heavy = (
+            self.allow_heavy_local
+            if allow_heavy_local is None
+            else (self.allow_heavy_local or allow_heavy_local)
+        )
         if selected_backend is BackendType.LOCAL:
             return LocalBackend(
                 device=selected_device,
                 runs_dir=Path(self.runs_dir),
-                allow_heavy_local=self.allow_heavy_local,
+                allow_heavy_local=resolved_allow_heavy,
             )
         from workflows.backends.modal import ModalBackend
 
         return ModalBackend(
             runs_dir=Path(self.runs_dir),
             volume_name=self.volume_name,
+        )
+
+    def download_raw_data(
+        self,
+        *,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+        backend: BackendType | None = None,
+        device: DeviceType | None = None,
+        allow_heavy_local: bool | None = None,
+    ) -> RawDataResult:
+        """Populate raw SpaceNet 2 AOI directories on the resolved backend."""
+        return self.create_backend(
+            backend=backend,
+            device=device,
+            allow_heavy_local=allow_heavy_local,
+        ).download_raw_data(
+            aois=aois,
+            raw_source=raw_source,
+            raw_dir=raw_dir,
+            max_concurrency=max_concurrency,
+        )
+
+    def prepare_dataset(
+        self,
+        *,
+        dataset_name: str,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        prepared_dir: Path,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        images_dir: Path | None = None,
+        labels_dir: Path | None = None,
+        backend: BackendType | None = None,
+        device: DeviceType | None = None,
+        allow_heavy_local: bool | None = None,
+    ) -> PreparedSnapshot:
+        """Prepare (or reuse) a SpaceNet 2 snapshot on the resolved backend."""
+        return self.create_backend(
+            backend=backend,
+            device=device,
+            allow_heavy_local=allow_heavy_local,
+        ).prepare_dataset(
+            dataset_name=dataset_name,
+            aois=aois,
+            raw_source=raw_source,
+            raw_dir=raw_dir,
+            prepared_dir=prepared_dir,
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
+            max_tiles=max_tiles,
+            reuse_existing=reuse_existing,
+            images_dir=images_dir,
+            labels_dir=labels_dir,
         )
 
     def stage_dataset(

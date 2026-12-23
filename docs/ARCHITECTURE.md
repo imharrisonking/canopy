@@ -69,7 +69,8 @@ canopy/
 ├── notebooks/                 future SpaceNet and solar result inspection notebooks
 ├── docs/                      project manual and, later, selected results write-ups
 ├── .github/workflows/          release automation
-├── data/spacenet/             ignored: downloaded source data and prepared snapshots
+├── data/raw/                  ignored: downloaded/extracted raw SpaceNet 2 AOIs
+├── data/prepared/             ignored: prepared versioned snapshots (or manifest + previews)
 ├── runs/                      ignored: configs as run, checkpoints, metrics and figures
 └── .worktrees/                ignored: linked checkouts in the primary repository
 ```

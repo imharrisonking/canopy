@@ -51,32 +51,26 @@ To inspect the prepared snapshot yourself without downloading the full archive, 
 
 ```sh
 python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip \
-  data/raw-inputs/spacenet2/paris-tiny
+  data/raw/paris-tiny
 uv run canopy prepare-spacenet2 \
-  --config configs/experiments/spacenet2-unet-smoke.toml \
-  --aoi AOI_3_Paris \
-  --images-dir data/raw-inputs/spacenet2/paris-tiny/PS-RGB \
-  --labels-dir data/raw-inputs/spacenet2/paris-tiny/geojson_buildings \
-  --output-dir data/spacenet/prepared/paris-tiny-smoke
+  --config configs/experiments/spacenet2-unet-smoke.toml
 ```
 
-The four tiles cover three 5 km spatial blocks (one train, one test, two validation). They exercise real file pairing, reprojection, mask generation, spatial splitting, and saved visualizations; they are **not** enough for model evaluation.
+The four tiles cover three 5 km spatial blocks (one train, one test, two validation) and write the snapshot to `data/prepared/paris-tiny-smoke/`. They exercise real file pairing, reprojection, mask generation, spatial splitting, and saved visualizations; they are **not** enough for model evaluation.
 
 ## Prepare a larger SpaceNet 2 snapshot
 
-The official AOI 3 Paris training archive is 5.3 GB. [Download and license details](https://spacenet.ai/spacenet-buildings-dataset-v2/) are published by SpaceNet; its download page notes an AWS account is required for the advertised full archive download. After extracting it, point the command at the 3-band RGB imagery and `geojson/buildings` directories:
+SpaceNet 2's `PS-RGB/` imagery and `geojson_buildings/` labels for all four AOIs (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) are hosted publicly on `spacenet-dataset.s3.amazonaws.com` (CC BY-SA 4.0). Run the manual `download_raw_data_job` in Dagster (or `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris`) to populate `data/raw/<AOI>/` locally or `/mnt/canopy/raw/<AOI>/` on the Modal Volume via concurrent `asyncio` HTTPS downloads — no AWS account or `awscli` required.
+
+Once raw AOIs exist under `data/raw/<AOI>/`, prepare a single- or multi-AOI snapshot into `data/prepared/<dataset.name>/`:
 
 ```sh
 uv run canopy prepare-spacenet2 \
   --config configs/experiments/spacenet2-unet-baseline.toml \
-  --aoi AOI_3_Paris \
-  --images-dir /path/to/AOI_3_Paris_Train/PS-RGB \
-  --labels-dir /path/to/AOI_3_Paris_Train/geojson/buildings \
-  --output-dir data/spacenet/prepared/paris-train-v1 \
   --max-tiles 30
 ```
 
-The RGB product folder may instead be named `RGB-PanSharpen`; both SpaceNet naming conventions are recognized. `--max-tiles` limits the prepared snapshot after inputs are indexed, not the full archive download. If source GeoJSON omits a legacy CRS declaration, Canopy treats it as WGS 84 longitude/latitude as specified by RFC 7946. Images must share a CRS and have exactly three bands. Rasterization uses the image CRS and grid; spatial blocks use a projected metre CRS, deriving AOI-local UTM when imagery is geographic. Missing labels, ambiguous tile IDs, and CRS mismatches are never silently treated as background. Change the 1 km block size explicitly with `--block-size-m` if the AOI's tiling requires it.
+You can also pass repeatable `--aoi` flags (for example `--aoi AOI_3_Paris --aoi AOI_2_Vegas`) against `--raw-dir data/raw` to build one combined multi-AOI snapshot with independent per-AOI UTM spatial splits, or override inputs explicitly with `--images-dir` and `--labels-dir`. The RGB product folder may be named `PS-RGB` or `RGB-PanSharpen`; both SpaceNet naming conventions are recognized. `--max-tiles` limits the prepared snapshot after inputs are indexed. If source GeoJSON omits a legacy CRS declaration, Canopy treats it as WGS 84 longitude/latitude as specified by RFC 7946. Images must share a CRS and have exactly three bands. Rasterization uses the image CRS and grid; spatial blocks use a projected metre CRS, deriving AOI-local UTM when imagery is geographic. Missing raw AOIs, missing labels, ambiguous tile IDs, and CRS mismatches fail fast rather than silently falling back to background. Change the 1 km block size explicitly with `--block-size-m` if the AOI's tiling requires it.
 
 Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite.png`, and `previews/label-gallery.png` in the output snapshot. The manifest contains source checksums, relative artifact paths, and the spatial split. A labelled empty GeoJSON remains a valid all-background sample; a missing GeoJSON is an error. Review both split maps and the label gallery before treating a split as suitable for model benchmarking.
 
@@ -98,7 +92,7 @@ For a one-epoch CPU workflow check on the bundled four-tile fixture, prepare the
 
 ```sh
 uv run --extra training canopy train \
-  --manifest data/spacenet/prepared/paris-tiny-smoke/manifest.json \
+  --manifest data/prepared/paris-tiny-smoke/manifest.json \
   --config configs/experiments/spacenet2-unet-smoke.toml \
   --device cpu
 ```
@@ -107,7 +101,7 @@ This verifies data loading, masked training, checkpoint writing and validation; 
 
 ```sh
 uv run --extra training canopy evaluate \
-  --manifest data/spacenet/prepared/paris-tiny-smoke/manifest.json \
+  --manifest data/prepared/paris-tiny-smoke/manifest.json \
   --checkpoint runs/<run-id>/best_model.pt \
   --device cpu \
   --split validation
@@ -135,12 +129,11 @@ uv sync --extra workflows
 uv run --extra workflows dagster dev
 ```
 
-Every TOML file in `configs/experiments/` is automatically discovered as an **experiment partition** in the UI (`spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`). Pick a partition and click **Materialize**:
+Every TOML file in `configs/experiments/` is automatically discovered as an **experiment partition** in the UI (`spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`, `unet-smoke`). Pick a partition and run:
 
-- `dataset.name` in the TOML chooses the snapshot under `data/spacenet/prepared/<dataset.name>/` (reused if already prepared, or generated if missing).
-- `[compute].backend` in the TOML selects `local` (smoke) or `modal` (baseline/pilots), and can be overridden in Launchpad.
-- Run outputs and evaluation galleries are written to `runs/<timestamp>-<experiment>/` (and mirrored to the Modal Volume when using Modal).
-- `train_and_validate_job` runs preparation, staging, training, and validation only; `evaluate_test_job` is a separate manual-only job for the held-out test split once selection is frozen.
+- **`download_raw_data_job` (manual only):** populates `data/raw/<AOI>/` (or `data/raw/paris-tiny/` for `raw_source = "smoke-fixture"`) locally, or downloads public SpaceNet 2 AOIs directly into `/mnt/canopy/raw/<AOI>/` on a CPU-only Modal worker when `[compute].backend = "modal"`.
+- **`train_and_validate_job`:** checks for an existing prepared snapshot under `data/prepared/<dataset.name>/` (or `/mnt/canopy/datasets/<dataset.name>/` on Modal), otherwise prepares from raw AOIs (failing fast if absent), runs training, and evaluates validation. On Modal, preparation runs on a CPU-only Modal worker and downloads only `manifest.json` and `previews/` locally.
+- **`evaluate_test_job` (manual only):** evaluates the held-out test split once after selection is frozen.
 
 See [`src/workflows/README.md`](src/workflows/README.md) and [Workflows](docs/WORKFLOWS.md) for asset lineage, CLI execution, run configs, and backend composition.
 
@@ -156,14 +149,17 @@ uv sync --extra workflows
 uv run --extra workflows modal setup
 ```
 
-3. Create the persistent version-2 Modal Volume once and upload a prepared snapshot (or let Dagster's `ModalBackend` stage it automatically):
+3. Create the persistent version-2 Modal Volume once, then populate raw AOIs directly on Modal (or launch `download_raw_data_job` in Dagster):
 
 ```sh
 uv run --extra workflows modal volume create canopy-spacenet --version=2
-uv run --extra workflows modal volume put \
-  canopy-spacenet \
-  data/spacenet/prepared/paris-full-1km \
-  /datasets/paris-full-1km
+uv run --extra workflows modal run src/workflows/backends/modal.py \
+  --action download-raw \
+  --aois AOI_3_Paris
+uv run --extra workflows modal run src/workflows/backends/modal.py \
+  --action prepare \
+  --dataset-name paris-full-1km \
+  --aois AOI_3_Paris
 ```
 
 ### Run training on Modal

@@ -1,4 +1,5 @@
-data/raw-inputs/*
+/data/raw/
+/data/prepared/
 models/*
 cache/*
 .vscode
@@ -10,7 +11,6 @@ __pycache__/
 .ipynb_checkpoints/
 build/
 dist/
-/data/spacenet/
 /runs/
 /.worktrees/
 .tmp_dagster_home*/

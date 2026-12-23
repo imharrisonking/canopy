@@ -5,21 +5,36 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from canopy.data.spacenet2 import prepare_spacenet2, prepare_spacenet2_from_raw
+from canopy.data.spacenet_download import (
+    DEFAULT_DOWNLOAD_CONCURRENCY,
+    download_spacenet2_aois,
+    extract_smoke_fixture,
+)
+from canopy.data.spacenet_tiles import (
+    RawDataSource,
+    SpaceNetAOI,
+    SpaceNetPreparationError,
+)
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.protocol import (
     BackendType,
     DeviceType,
     EvaluationResult,
     EvaluationSplit,
+    PreparedSnapshot,
+    RawDataResult,
     StagedDataset,
     TrainingResult,
     read_evaluation_result,
+    read_prepared_snapshot,
     read_training_result,
 )
 from workflows.config import (
     DEFAULT_ALLOW_HEAVY_LOCAL,
     DEFAULT_DEVICE,
     DEFAULT_RUNS_DIR,
+    SMOKE_FIXTURE_ARCHIVE,
 )
 
 
@@ -36,6 +51,110 @@ class LocalBackend:
         self.device = device
         self.runs_dir = runs_dir
         self.allow_heavy_local = allow_heavy_local
+
+    def download_raw_data(
+        self,
+        *,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+    ) -> RawDataResult:
+        """Populate local ``data/raw/<AOI>/`` or extract the committed smoke zip."""
+        if raw_source is RawDataSource.SMOKE_FIXTURE:
+            summary = extract_smoke_fixture(raw_dir, archive_path=SMOKE_FIXTURE_ARCHIVE)
+        else:
+            summary = download_spacenet2_aois(
+                aois,
+                raw_dir,
+                max_concurrency=max_concurrency,
+                allow_heavy_local=self.allow_heavy_local,
+            )
+        return RawDataResult(
+            aois=summary.aois,
+            raw_source=raw_source,
+            raw_dir=str(summary.raw_dir),
+            downloaded_files=summary.downloaded_files,
+            skipped_files=summary.skipped_files,
+            downloaded_bytes=summary.downloaded_bytes,
+            backend=BackendType.LOCAL,
+        )
+
+    def prepare_dataset(
+        self,
+        *,
+        dataset_name: str,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        prepared_dir: Path,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        images_dir: Path | None = None,
+        labels_dir: Path | None = None,
+    ) -> PreparedSnapshot:
+        """Prepare (or reuse) a local SpaceNet 2 snapshot under ``prepared_dir``."""
+        output_dir = (prepared_dir / dataset_name).resolve()
+        manifest_path = output_dir / "manifest.json"
+        reused = False
+
+        if reuse_existing and manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            actual_block = float(
+                manifest["preparation"]["spatial_split"]["block_size_m"]
+            )
+            if actual_block != float(block_size_m):
+                raise ValueError(
+                    f"Existing snapshot {manifest_path} has block_size_m="
+                    f"{actual_block:g}, expected {float(block_size_m):g}"
+                )
+            reused = True
+        elif (images_dir is None) != (labels_dir is None):
+            raise SpaceNetPreparationError(
+                "Specify both images_dir and labels_dir together, or omit both to use raw_dir"
+            )
+        elif images_dir is not None and labels_dir is not None:
+            if len(aois) > 1:
+                raise SpaceNetPreparationError(
+                    "Multiple AOIs require raw_dir rather than explicit images_dir/labels_dir"
+                )
+            prepare_spacenet2(
+                images_dir=images_dir,
+                labels_dir=labels_dir,
+                output_dir=output_dir,
+                aoi=aois[0].value,
+                block_size_m=block_size_m,
+                validation_fraction=validation_fraction,
+                test_fraction=test_fraction,
+                seed=seed,
+                max_tiles=max_tiles,
+                allow_heavy_local=self.allow_heavy_local,
+            )
+        else:
+            prepare_spacenet2_from_raw(
+                raw_dir=raw_dir,
+                output_dir=output_dir,
+                aois=aois,
+                raw_source=raw_source,
+                block_size_m=block_size_m,
+                validation_fraction=validation_fraction,
+                test_fraction=test_fraction,
+                seed=seed,
+                max_tiles=max_tiles,
+                allow_heavy_local=self.allow_heavy_local,
+            )
+
+        return read_prepared_snapshot(
+            manifest_path,
+            dataset_name=dataset_name,
+            execution_manifest=str(manifest_path),
+            backend=BackendType.LOCAL,
+            reused=reused,
+        )
 
     def stage_dataset(
         self, local_manifest_path: Path, dataset_name: str

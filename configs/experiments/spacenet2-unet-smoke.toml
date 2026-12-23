@@ -10,6 +10,8 @@ base_channels = 4
 
 [dataset]
 name = "paris-tiny-smoke"
+aois = ["AOI_3_Paris"]
+raw_source = "smoke-fixture"
 image_scale = 2047.0
 block_size_m = 5000.0
 batch_size = 1

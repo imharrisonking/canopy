@@ -10,6 +10,7 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | [`spacenet2-unet-pilot-256.toml`](spacenet2-unet-pilot-256.toml) | 256-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 10 |
 | [`spacenet2-unet-pilot-128.toml`](spacenet2-unet-pilot-128.toml) | 128-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 5 |
 | [`spacenet2-unet-smoke.toml`](spacenet2-unet-smoke.toml) | Four-tile offline CPU/CI smoke check (`base_channels = 4`) | 5000 m | 1 |
+| [`unet-smoke.toml`](unet-smoke.toml) | Four-tile Modal GPU pipeline smoke check (`base_channels = 4`) | 5000 m | 1 |
 
 ## Creating a new experiment TOML
 
@@ -40,7 +41,9 @@ base_channels = 16                 # integer >= 1 (width of first U-Net stage)
 
 [dataset]
 name = "paris-full-1km"            # optional logical snapshot name shared across experiments
-# max_tiles = 128                  # optional int >= 3; stratified subset cap for diagnostic pilots
+aois = ["AOI_3_Paris"]             # one or more valid SpaceNetAOI values (AOI_2_Vegas, AOI_3_Paris, AOI_4_Shanghai, AOI_5_Khartoum)
+# raw_source = "spacenet-s3"       # optional: "spacenet-s3" (default) or "smoke-fixture" (uses committed paris-tiny zip)
+# max_tiles = 128                  # optional int >= 3 (or >= 3 * len(aois)); stratified subset cap
 image_scale = 2047.0               # float > 0; divides raw RGB digital numbers
 block_size_m = 1000.0              # optional float > 0; must match manifest spatial_split.block_size_m
 batch_size = 2                     # integer >= 1
