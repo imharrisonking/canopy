@@ -143,7 +143,10 @@ Looking closely at the error overlays highlights both what already works and wha
 uv sync --extra workflows
 uv run --extra workflows modal setup
 
-# 2. Launch the local Dagster UI (forward port 3000 if working over SSH)
+# 2. Create the persistent v2 Modal Volume once in your workspace
+uv run --extra workflows modal volume create canopy-spacenet --version=2
+
+# 3. Launch the local Dagster UI (forward port 3000 if working over SSH)
 uv run --extra workflows dagster dev
 ```
 
