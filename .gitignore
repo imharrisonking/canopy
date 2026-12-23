@@ -13,6 +13,4 @@ build/
 dist/
 /runs/
 /.worktrees/
-.tmp_dagster_home*/
-.dagster/
 .DS_Store

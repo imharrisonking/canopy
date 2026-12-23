@@ -1,6 +1,6 @@
 # Canopy architecture
 
-Canopy is an installable Python project focused on satellite building-footprint segmentation and indicative solar PV screening. SpaceNet 2 preparation is implemented as `canopy prepare-spacenet2`, a PyTorch U-Net training/evaluation baseline is verified on both local CPU and a Modal A10 GPU (full `AOI_3_Paris` 1 km density-stratified split: validation IoU 0.5099, held-out test IoU 0.4744), and Dagster orchestration (`src/workflows/`) connects preparation, staging, training, and validation while isolating held-out test evaluation in a manual-only job. Model comparison, public model distribution, and solar PV remain future stages.
+Canopy is an installable Python project focused on satellite building-footprint segmentation and indicative solar PV screening. SpaceNet 2 preparation is implemented as `canopy prepare-spacenet2`, a PyTorch U-Net training/evaluation baseline is verified on both local CPU and a Modal A10 GPU (full `AOI_3_Paris` 1 km density-stratified split: validation IoU 0.5099, held-out test IoU 0.4744), and a lightweight `canopy-workflow` CLI (`src/workflows/`) connects preparation, staging, training, and validation (including detached end-to-end Modal pipelines) while isolating raw downloads and held-out test evaluation as manual-only commands. Model comparison, public model distribution, and solar PV remain future stages.
 
 ## How the stages fit
 
@@ -40,7 +40,7 @@ For the first full run, prepare the SpaceNet snapshot locally, upload it to a de
 | --- | --- |
 | [Data preparation](https://github.com/imharrisonking/canopy/issues/2) | **Implemented:** `canopy prepare-spacenet2` pairs imagery/GeoJSON, writes a portable, hashed snapshot, and saves coordinate and RGB-backed split maps plus a label gallery. The full Paris AOI uses 1 km density-stratified spatial blocks. |
 | [Training baseline](https://github.com/imharrisonking/canopy/issues/3) | **Implemented and verified on Modal A10:** `canopy train` reads a snapshot and versioned TOML config, requires an explicit device, records run provenance and history, selects best weights on validation, and saves a separate optimizer-bearing resume checkpoint. `src/workflows/backends/modal.py` ran the 30-epoch full `AOI_3_Paris` baseline (1 km density-stratified split, snapshot `a8145f16dfbe`), reaching validation IoU 0.5099 and held-out test IoU 0.4744. |
-| [Dagster workflows](https://github.com/imharrisonking/canopy/issues/22) | **Implemented:** `src/workflows/` orchestrates `spacenet2_snapshot → staged_dataset → trained_model → validation_evaluation` via a composed `ExecutionBackend` Protocol (`LocalBackend` and `ModalBackend`), with held-out `test_evaluation` isolated in a manual-only `evaluate_test_job`. See [Workflows](WORKFLOWS.md). |
+| [Lightweight workflow CLI](https://github.com/imharrisonking/canopy/issues/36) (supersedes [#22](https://github.com/imharrisonking/canopy/issues/22)) | **Implemented:** `canopy-workflow` (`src/workflows/`) runs `prepare → stage → train → validation evaluation` via a composed `ExecutionBackend` Protocol (`LocalBackend` and `ModalBackend`, including `--detach` end-to-end Modal pipelines and `sync`), with raw downloads (`download`) and held-out test evaluation (`evaluate-test --run`) isolated as manual-only commands. See [Workflows](WORKFLOWS.md). |
 | [Evaluation and comparison](https://github.com/imharrisonking/canopy/issues/4) | **Implemented baseline evaluator:** `canopy evaluate` reads a saved checkpoint and manifest without retraining and writes nodata-aware micro metrics and a prediction gallery. Model-family comparisons, repeated benchmark runs, and the final Markdown comparison report remain planned. |
 | [Local inference](https://github.com/imharrisonking/canopy/issues/6) and [model distribution](https://github.com/imharrisonking/canopy/issues/13) | The CLI takes a local model artifact and GeoTIFF and returns a georeferenced mask and polygons. After evaluation, deliberately publish one weights-only bundle with inference settings and a model card as a compatible GitHub Release asset. The CLI can use that bundle offline; resumable training checkpoints stay private. |
 | [Solar PV screening](https://github.com/imharrisonking/canopy/issues/9) | Per-footprint and area-wide estimates with the assumptions used to calculate them. |
@@ -62,7 +62,7 @@ canopy/
 │   ├── inference/             tiled GeoTIFF prediction and polygon output
 │   ├── visualisation/         split maps, overlays and prediction galleries
 │   └── solar/                 area-based PV screening
-├── src/workflows/      Dagster assets/jobs and composed Local/Modal backends
+├── src/workflows/      lightweight canopy-workflow CLI, runner, and Local/Modal backends
 ├── configs/experiments/       versioned experiment configs
 ├── tests/                     package checks and attributed real-data smoke fixture
 │   └── fixtures/spacenet2/    small CC BY-SA 4.0 sample with provenance/checksums
@@ -81,7 +81,7 @@ Keep the example configs in Git and the resolved configs with their run outputs.
 
 [Single-GPU profiling](https://github.com/imharrisonking/canopy/issues/5) establishes what limits the baseline. The [two-node experiment](https://github.com/imharrisonking/canopy/issues/12) then reuses the training entry point and dataset snapshot. Run the same Linux/CUDA container on two temporary AWS instances with one GPU each. Workers partition the samples and synchronise updates; one designated worker writes the shared run record and checkpoint. Restart both workers from a saved checkpoint and compare quality and throughput with the one-GPU run at the same effective batch size and training budget.
 
-The first workflows use a checked-in run recipe and versioned configs. Distributed worker coordination is separate from scheduling the whole workflow. Revisit workflow schedulers, hosted experiment tracking, or an inference service when there is a concrete operational need.
+The first workflows use a checked-in run recipe, versioned experiment TOMLs, and the lightweight `canopy-workflow` CLI over `ExecutionBackend`. Canopy initially tried Dagster (#22) and retired it in #36 because asset materialization fights append-only ML runs, experiment-level partitions mismatched shared dataset snapshots, and ephemeral local UI sessions blocked on remote GPU calls without using schedules, sensors, or backfills. Distributed worker coordination remains separate from workflow invocation; revisit an asset orchestrator only if Canopy later adds a recurring production data/inference pipeline (for example scheduled satellite scene ingestion partitioned by `(AOI, date)` into frozen inference and solar PV tables).
 
 ## Why these boundaries matter
 

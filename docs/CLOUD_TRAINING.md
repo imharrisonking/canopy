@@ -4,7 +4,7 @@
 
 ## Platform recommendation
 
-The first single-GPU baseline used **Modal**. The checked-in `src/workflows/backends/modal.py` adapter mounts a persistent Modal Volume and calls the existing Canopy training/evaluation functions. The U-Net, data loading, loss, optimizer, checkpoint selection, and metrics remain in `src/canopy/`; Modal is not a second training implementation. The wrapper syncs the locked `training` extra (without Dagster), packages the `canopy` source, and commits the Modal Volume after every resume checkpoint. See [Workflows](WORKFLOWS.md) to drive Modal through Dagster's `ModalBackend`.
+The first single-GPU baseline used **Modal**. The checked-in `src/workflows/backends/modal.py` adapter mounts a persistent Modal Volume and calls the existing Canopy training/evaluation functions. The U-Net, data loading, loss, optimizer, checkpoint selection, and metrics remain in `src/canopy/`; Modal is not a second training implementation. The wrapper syncs the locked `training` extra, packages the `canopy` source, and commits the Modal Volume after every resume checkpoint. See [Workflows](WORKFLOWS.md) to drive Modal through `canopy-workflow` (including detached end-to-end pipelines and `sync`).
 
 Issue #3's Modal baseline is complete. Issue #12 remains a separate two-node AWS experiment; if it proceeds, its provider-specific storage and execution code belongs in that adapter, not Canopy core. Modal may preempt or retry runs; the stable run ID and per-checkpoint Volume commits let a retried wrapper resume. Modal's docs recommend persistent Volumes for checkpoints and state.
 
@@ -81,7 +81,7 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 
 ### 3. Prepare and upload the full snapshot
 
-- For low-RAM/low-disk development machines, populate raw SpaceNet 2 AOIs and prepare the snapshot directly on the Modal Volume using the CPU-only Modal workers (either via Dagster's `download_raw_data_job` + `train_and_validate_job`, or standalone `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris` followed by `--action prepare --dataset-name paris-full-1km --aois AOI_3_Paris`). Only `manifest.json` and `previews/` need to be downloaded locally to inspect split counts and QA maps.
+- For low-RAM/low-disk development machines, populate raw SpaceNet 2 AOIs and prepare the snapshot directly on the Modal Volume using the CPU-only Modal workers (either via `canopy-workflow download <experiment>` + `canopy-workflow run <experiment>` / `--detach`, or standalone `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris` followed by `--action prepare --dataset-name paris-full-1km --aois AOI_3_Paris`). Only `manifest.json` and `previews/` need to be downloaded locally to inspect split counts and QA maps.
 - Alternatively, on a workstation with sufficient local RAM and disk, prepare locally with `canopy prepare-spacenet2 --config configs/experiments/spacenet2-unet-baseline.toml` (reading from `data/raw/<AOI>/` and writing to `data/prepared/<dataset.name>/`) and upload to the Modal Volume. Do not use the four-tile fixture or a tiny `--max-tiles` subset for a benchmark run.
 - Inspect the manifest, split counts, `previews/split-map.png`, `previews/split-map-satellite.png` (or per-AOI split maps for multi-AOI snapshots), and `previews/label-gallery.png`. Record the snapshot ID and resolve any split or alignment concerns before training.
 - The Modal training function reads the prepared manifest and raster files from the mounted Volume; it does not fetch data during the training loop.
@@ -104,7 +104,20 @@ Key details for the frozen full-AOI 1 km baseline (`modal-paris-full-1km-baselin
 
 ### 4. Train and preserve resumable state
 
-Run the thin adapter, which calls the same `train_model` implementation as the local CLI:
+Use `canopy-workflow run <experiment> --detach` to run `prepare → train → validation evaluation` end-to-end on Modal without holding a local terminal open, then pull finished artifacts with `canopy-workflow sync runs/<run-id>`:
+
+```sh
+uv run --locked --extra workflows canopy-workflow run \
+  spacenet2-unet-baseline \
+  --detach \
+  --run-id modal-paris-full-1km-baseline
+
+# After completion (monitor with `modal app logs canopy-spacenet-training`):
+uv run --locked --extra workflows canopy-workflow sync \
+  runs/modal-paris-full-1km-baseline
+```
+
+You can also invoke the thin adapter directly for step-by-step debugging, calling the same `train_model` implementation as the local CLI:
 
 ```sh
 uv run --extra workflows modal run \

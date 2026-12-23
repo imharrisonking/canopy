@@ -20,8 +20,8 @@ from canopy.resources import (
 )
 from workflows.backends.local import LocalBackend
 from workflows.backends.protocol import BackendType
-from workflows.config import DatasetConfig
-from workflows.resources import ComputeResource
+from workflows.cli import build_parser as build_workflow_parser
+from workflows.runner import create_backend
 
 CONSTRAINED_HOST = HostResources(cpu_count=2, available_ram_gib=1.6, free_disk_gib=20.0)
 WORKSTATION_HOST = HostResources(
@@ -319,17 +319,37 @@ def test_cli_returns_exit_code_2_on_resource_guard_error(
     assert "Blocked local dataset preparation" in capsys.readouterr().err
 
 
-def test_dagster_configs_propagate_allow_heavy_local() -> None:
-    """Verify Dagster DatasetConfig and ComputeResource propagate the override."""
-    assert DatasetConfig().allow_heavy_local is False
-    assert DatasetConfig(allow_heavy_local=True).allow_heavy_local is True
+def test_workflow_cli_and_runner_propagate_allow_heavy_local() -> None:
+    """Verify canopy-workflow CLI flags and create_backend propagate the override."""
+    parser = build_workflow_parser()
 
-    default_backend = ComputeResource(backend=BackendType.LOCAL).create_backend()
+    download_default = parser.parse_args(["download", "spacenet2-unet-smoke"])
+    assert download_default.allow_heavy_local is False
+    download_override = parser.parse_args(
+        ["download", "spacenet2-unet-smoke", OVERRIDE_FLAG]
+    )
+    assert download_override.allow_heavy_local is True
+
+    run_default = parser.parse_args(["run", "spacenet2-unet-smoke"])
+    assert run_default.allow_heavy_local is False
+    run_override = parser.parse_args(["run", "spacenet2-unet-smoke", OVERRIDE_FLAG])
+    assert run_override.allow_heavy_local is True
+
+    eval_override = parser.parse_args(
+        [
+            "evaluate-test",
+            "spacenet2-unet-smoke",
+            "--run",
+            "runs/example",
+            OVERRIDE_FLAG,
+        ]
+    )
+    assert eval_override.allow_heavy_local is True
+
+    default_backend = create_backend(backend=BackendType.LOCAL)
     assert isinstance(default_backend, LocalBackend)
     assert default_backend.allow_heavy_local is False
 
-    override_backend = ComputeResource(
-        backend=BackendType.LOCAL, allow_heavy_local=True
-    ).create_backend()
+    override_backend = create_backend(backend=BackendType.LOCAL, allow_heavy_local=True)
     assert isinstance(override_backend, LocalBackend)
     assert override_backend.allow_heavy_local is True

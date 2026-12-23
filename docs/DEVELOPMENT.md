@@ -4,7 +4,7 @@ Use the [root README](../README.md) to get running, the [project map](CONTENTS.m
 
 ## Where a change belongs
 
-- Put reusable operations such as manifest creation, mask generation, evaluation, and plotting in [`src/canopy/`](../src/canopy/). Put Dagster assets, jobs, and provider backends in [`src/workflows/`](../src/workflows/). Add a new module when there is an operation to put in it.
+- Put reusable operations such as manifest creation, mask generation, evaluation, and plotting in [`src/canopy/`](../src/canopy/). Put workflow CLI commands, runners, and provider backends in [`src/workflows/`](../src/workflows/). Add a new module when there is an operation to put in it.
 - Use [`notebooks/`](../notebooks/README.md) to explore and explain results. Promote useful notebook logic into the package when it needs to be reproduced or tested.
 - Keep published outputs traceable: a result should identify its data split, settings, and the run or checkpoint that produced it. Keep large generated files and downloaded datasets outside Git.
 - Follow the branch, commit, and release conventions in [AGENTS.md](../AGENTS.md). Release PRs record version changes; an issue records the reasoning behind the work.
@@ -20,7 +20,7 @@ Create linked worktrees under the root checkout's ignored `.worktrees/` director
 - **Preparation (`prepare_spacenet2`):** `<= 32` tiles only check that free disk covers `2.5 × source size`; larger local preparations also require `>= 4 GiB` available RAM and `>= 4 GiB` free disk.
 - **CPU training (`train_model` on `cpu`):** smoke runs (`<= 16` tiles, `<= 2` epochs, `base_channels <= 8`) and all CUDA/MPS runs are exempt; larger CPU runs require `>= 8 GiB` available RAM and `>= 4` CPUs.
 - **CPU evaluation (`evaluate_checkpoint` on `cpu`):** smoke splits (`<= 16` tiles) and CUDA/MPS runs are exempt; larger CPU evaluations require `>= 4 GiB` available RAM.
-- **Override:** pass `--allow-heavy-local` on the CLI, `allow_heavy_local=True` in Python calls, or `allow_heavy_local: true` in Dagster's `DatasetConfig` / `ComputeResource`. There is intentionally no ambient environment-variable bypass.
+- **Override:** pass `--allow-heavy-local` on the `canopy` or `canopy-workflow` CLI, or `allow_heavy_local=True` in Python calls. There is intentionally no ambient environment-variable bypass.
 
 ## Keep the map useful
 

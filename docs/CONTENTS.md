@@ -8,7 +8,7 @@ Canopy starts with building footprint segmentation from satellite imagery and us
 | --- | --- |
 | [Architecture](ARCHITECTURE.md) | How the planned local and AWS workflow connects preparation, training, evaluation, model releases and inference. Includes the Mermaid diagram and milestone links. |
 | [Cloud training](CLOUD_TRAINING.md) | Modal preparation, launch, persistence, and recorded baseline results. |
-| [Workflows](WORKFLOWS.md) | Dagster assets and jobs, composed compute backends, and manual held-out test evaluation. |
+| [Workflows](WORKFLOWS.md) | `canopy-workflow` CLI, composed compute backends, detached Modal pipelines, and manual held-out test evaluation. |
 | [Training and evaluation](TRAINING.md) | Train/validation/test responsibilities, metric definitions, example curves, and prediction previews. |
 | [Testing](TESTING.md) | What constitutes evidence for geographic alignment, model quality, and PV screening. |
 | [Development](DEVELOPMENT.md) | Where changes belong and how to keep code, notebooks, results, and the manual in sync. |
@@ -26,7 +26,7 @@ Canopy starts with building footprint segmentation from satellite imagery and us
 - [Notebook README](../notebooks/README.md): guidance for future SpaceNet and solar-result inspection notebooks.
 - [Notebook AGENTS.md](../notebooks/AGENTS.md): working rules specific to that directory.
 - [Experiments README](../configs/experiments/README.md): how to create and validate experiment TOML files.
-- [Workflows README](../src/workflows/README.md): Dagster package layout and quick-start entry points.
+- [Workflows README](../src/workflows/README.md): lightweight workflow package layout and `canopy-workflow` quick-start entry points.
 - [Tutorials](../tutorials/README.md): narrative, website-ready walkthroughs with Mermaid diagrams and verified run figures.
 - [Root README](../README.md) and [root AGENTS.md](../AGENTS.md): runnable commands and repository-wide conventions.
 

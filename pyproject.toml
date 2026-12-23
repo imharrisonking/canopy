@@ -17,8 +17,6 @@ notebooks = ["jupyterlab>=4"]
 training = ["torch>=2.15"]
 workflows = [
     "canopy-geo[training]",
-    "dagster>=1.11,<2",
-    "dagster-webserver>=1.11,<2",
     "modal>=1.7.0",
 ]
 
@@ -47,6 +45,7 @@ dev = ["pytest", "ruff"]
 
 [project.scripts]
 canopy = "canopy.cli:main"
+canopy-workflow = "workflows.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
@@ -54,9 +53,6 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = ["canopy", "workflows"]
-
-[tool.dagster]
-module_name = "workflows.definitions"
 
 [tool.ruff]
 extend-exclude = [".worktrees"]

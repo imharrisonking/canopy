@@ -115,7 +115,7 @@ def check_local_download_resources(
                 ],
                 guidance=(
                     "Download raw AOIs directly onto the Modal Volume "
-                    "(compute.backend = 'modal' with `download_raw_data_job`), "
+                    "(compute.backend = 'modal' with `canopy-workflow download <experiment>`), "
                     f"free local disk space, or pass {OVERRIDE_FLAG} to override."
                 ),
             )

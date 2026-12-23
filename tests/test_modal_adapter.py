@@ -71,6 +71,7 @@ def test_modal_adapter_image_and_volume_path_handling(monkeypatch, tmp_path) -> 
     assert namespace["prepare_remote"].name == "prepare_remote"
     assert namespace["train_remote"].name == "train_remote"
     assert namespace["evaluate_remote"].name == "evaluate_remote"
+    assert namespace["run_pipeline_remote"].name == "run_pipeline_remote"
 
     backing_volume = tmp_path / "modal-volume"
     backing_volume.mkdir()
