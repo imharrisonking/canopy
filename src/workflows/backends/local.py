@@ -112,6 +112,19 @@ class LocalBackend:
                     f"Existing snapshot {manifest_path} has block_size_m="
                     f"{actual_block:g}, expected {float(block_size_m):g}"
                 )
+            missing_assets = [
+                sample["tile_id"]
+                for sample in manifest["samples"]
+                if not (output_dir / sample["image"]).is_file()
+                or not (output_dir / sample["mask"]).is_file()
+            ]
+            if missing_assets:
+                raise SpaceNetPreparationError(
+                    f"Existing snapshot at {output_dir} is missing local image/mask "
+                    f"files for {len(missing_assets)} tiles (for example "
+                    f"{missing_assets[0]}); prepare a complete local snapshot instead "
+                    "of reusing a summary-only directory"
+                )
             reused = True
         elif (images_dir is None) != (labels_dir is None):
             raise SpaceNetPreparationError(

@@ -435,8 +435,14 @@ def test_modal_backend_remote_download_and_prepare_syncs_only_summary(
     assert snapshot.aois == ("AOI_3_Paris", "AOI_2_Vegas")
     assert snapshot.execution_manifest == "datasets/paris-vegas-1km/manifest.json"
     assert (
-        tmp_path / "prepared" / "paris-vegas-1km" / "previews" / "split-map.png"
+        tmp_path
+        / "prepared"
+        / "modal"
+        / "paris-vegas-1km"
+        / "previews"
+        / "split-map.png"
     ).is_file()
+    assert not (tmp_path / "prepared" / "paris-vegas-1km").exists()
 
     # Subsequent reuse skips prepare_remote when the remote manifest already exists.
     prepare_calls.clear()

@@ -18,6 +18,13 @@ from pathlib import Path, PurePosixPath
 
 import modal
 
+from canopy.data.spacenet2 import (
+    DEFAULT_BLOCK_SIZE_M,
+    DEFAULT_SEED,
+    DEFAULT_SOURCE_SPLIT,
+    DEFAULT_TEST_FRACTION,
+    DEFAULT_VALIDATION_FRACTION,
+)
 from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
 from canopy.data.spacenet_tiles import (
     SMOKE_FIXTURE_DIR_NAME,
@@ -69,6 +76,7 @@ DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
 DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 DEFAULT_MODAL_DATASET = "paris-full-1km"
 DEFAULT_MODAL_AOIS = SpaceNetAOI.PARIS.value
+MODAL_SUMMARY_SUBDIR = "modal"
 
 CPU_IMAGE = (
     modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
@@ -241,7 +249,7 @@ def _git_revision() -> str:
 def download_raw_remote(
     aois: list[str],
     *,
-    source_split: str = "train",
+    source_split: str = DEFAULT_SOURCE_SPLIT,
     max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
 ) -> dict[str, object]:
     """Download SpaceNet 2 AOIs from public S3 HTTPS directly onto the Modal Volume."""
@@ -281,10 +289,10 @@ def prepare_remote(
     aois: list[str],
     *,
     raw_source: str = RawDataSource.SPACENET_S3.value,
-    block_size_m: float = 1000.0,
-    validation_fraction: float = 0.15,
-    test_fraction: float = 0.15,
-    seed: int = 42,
+    block_size_m: float = DEFAULT_BLOCK_SIZE_M,
+    validation_fraction: float = DEFAULT_VALIDATION_FRACTION,
+    test_fraction: float = DEFAULT_TEST_FRACTION,
+    seed: int = DEFAULT_SEED,
     max_tiles: int | None = None,
     reuse_existing: bool = True,
 ) -> dict[str, object]:
@@ -857,7 +865,9 @@ class ModalBackend:
         """Prepare (or reuse) a snapshot on the Modal Volume and sync manifest + previews."""
         del raw_dir, images_dir, labels_dir
         remote_manifest = f"datasets/{dataset_name}/manifest.json"
-        local_snapshot_dir = (prepared_dir / dataset_name).resolve()
+        local_snapshot_dir = (
+            prepared_dir / MODAL_SUMMARY_SUBDIR / dataset_name
+        ).resolve()
 
         if (
             reuse_existing

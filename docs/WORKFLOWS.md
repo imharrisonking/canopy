@@ -151,7 +151,8 @@ When `compute.backend` is set to `"modal"`:
    snapshot; otherwise it invokes `prepare_remote` on the CPU-only Modal worker
    to run `prepare_spacenet2_from_raw` directly against `/mnt/canopy/raw/` and
    commit the Volume. Only the lightweight `manifest.json` and `previews/` are
-   downloaded into local `data/prepared/<dataset_name>/` for inspection.
+   downloaded into local `data/prepared/modal/<dataset_name>/` for inspection
+   (kept separate from complete local snapshots under `data/prepared/<dataset_name>/`).
 3. `staged_dataset` checks `datasets/<dataset_name>/manifest.json` on the
    `canopy-spacenet` Modal Volume. When `spacenet2_snapshot` prepared or reused
    the snapshot remotely on Modal, the `snapshot_id` already matches and upload

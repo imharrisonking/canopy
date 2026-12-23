@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import http.client
 import logging
 import os
 import queue
+import tempfile
+import threading
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
 from canopy.data.spacenet_tiles import (
@@ -113,6 +116,35 @@ class _KeepAliveHTTPSPool:
             self.discard(connection)
 
 
+def _validate_relative_object_path(relative_str: str, *, key: str) -> Path:
+    """Reject absolute or parent-escaping object keys before constructing paths."""
+    posix_path = PurePosixPath(relative_str)
+    if (
+        posix_path.is_absolute()
+        or ".." in posix_path.parts
+        or any(part in {"", "."} for part in posix_path.parts)
+    ):
+        raise SpaceNetPreparationError(
+            f"Unsafe remote object key escapes raw AOI directory: {key!r}"
+        )
+    return Path(*posix_path.parts)
+
+
+def _resolve_contained_destination(aoi_root: Path, remote: RemoteObject) -> Path:
+    """Resolve destination path and verify it stays strictly inside ``aoi_root``."""
+    if remote.relative_path.is_absolute() or ".." in remote.relative_path.parts:
+        raise SpaceNetPreparationError(
+            f"Unsafe remote object path escapes {aoi_root}: {remote.key!r}"
+        )
+    resolved_root = aoi_root.resolve()
+    destination = (resolved_root / remote.relative_path).resolve()
+    if not destination.is_relative_to(resolved_root) or destination == resolved_root:
+        raise SpaceNetPreparationError(
+            f"Remote object path escapes {resolved_root}: {remote.key!r}"
+        )
+    return destination
+
+
 def _parse_list_objects_v2(
     xml_bytes: bytes,
     *,
@@ -132,12 +164,13 @@ def _parse_list_objects_v2(
         relative_str = key.removeprefix(aoi_prefix).lstrip("/")
         if not relative_str:
             continue
+        relative_path = _validate_relative_object_path(relative_str, key=key)
         objects.append(
             RemoteObject(
                 aoi=aoi,
                 key=key,
                 size=int(size_text),
-                relative_path=Path(relative_str),
+                relative_path=relative_path,
             )
         )
     is_truncated = (
@@ -169,10 +202,14 @@ def _fetch_s3_listing_page(
         response = connection.getresponse()
         body = response.read()
         if response.status != 200:
+            status = response.status
             pool.discard(connection)
-            raise RuntimeError(
-                f"SpaceNet S3 listing failed with HTTP {response.status} for prefix {prefix!r}"
+            error = RuntimeError(
+                f"SpaceNet S3 listing failed with HTTP {status} for prefix {prefix!r}"
             )
+            if status in RETRYABLE_HTTP_STATUSES:
+                raise TimeoutError(str(error)) from error
+            raise error
         if response.will_close:
             pool.discard(connection)
         else:
@@ -209,16 +246,86 @@ def _list_aoi_objects_sync(
     return discovered
 
 
+async def _fetch_listing_page_with_retries(
+    loop: asyncio.AbstractEventLoop,
+    executor: concurrent.futures.ThreadPoolExecutor,
+    pool: _KeepAliveHTTPSPool,
+    *,
+    prefix: str,
+    continuation_token: str | None,
+    retries: int,
+    cancel_event: threading.Event,
+) -> bytes:
+    """Fetch one S3 listing page with exponential backoff on transient failures."""
+    attempt = 0
+    while True:
+        if cancel_event.is_set():
+            raise asyncio.CancelledError
+        attempt += 1
+        try:
+            return await loop.run_in_executor(
+                executor,
+                lambda: _fetch_s3_listing_page(
+                    pool, prefix=prefix, continuation_token=continuation_token
+                ),
+            )
+        except OSError, TimeoutError, http.client.HTTPException:
+            if attempt > retries or cancel_event.is_set():
+                raise
+            delay = RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1))
+            await asyncio.sleep(delay)
+
+
+async def _list_aoi_objects_async(
+    loop: asyncio.AbstractEventLoop,
+    executor: concurrent.futures.ThreadPoolExecutor,
+    pool: _KeepAliveHTTPSPool,
+    aoi: SpaceNetAOI,
+    *,
+    source_split: str,
+    subdirs: Sequence[str],
+    retries: int,
+    cancel_event: threading.Event,
+) -> list[RemoteObject]:
+    """List all remote objects for one AOI, retrying transient listing page errors."""
+    aoi_prefix = f"{SPACENET_S3_PREFIX}/{source_split}/{aoi.value}/"
+    discovered: list[RemoteObject] = []
+    for subdir in subdirs:
+        prefix = f"{aoi_prefix}{subdir}/"
+        token: str | None = None
+        while True:
+            xml_bytes = await _fetch_listing_page_with_retries(
+                loop,
+                executor,
+                pool,
+                prefix=prefix,
+                continuation_token=token,
+                retries=retries,
+                cancel_event=cancel_event,
+            )
+            page_objects, token = _parse_list_objects_v2(
+                xml_bytes, aoi=aoi, aoi_prefix=aoi_prefix
+            )
+            discovered.extend(page_objects)
+            if token is None:
+                break
+    return discovered
+
+
 def _download_object_sync(
     pool: _KeepAliveHTTPSPool,
     remote: RemoteObject,
     destination: Path,
+    *,
+    cancel_event: threading.Event | None = None,
 ) -> int:
-    """Stream one object to a temporary ``.part`` file and atomically rename it."""
+    """Stream one object to a unique temp file, verify byte count, and atomically rename."""
+    if cancel_event is not None and cancel_event.is_set():
+        return 0
     destination.parent.mkdir(parents=True, exist_ok=True)
-    part_path = destination.with_name(f".{destination.name}.part")
     encoded_path = "/" + urllib.parse.quote(remote.key, safe="/")
     connection = pool.acquire()
+    part_path: Path | None = None
     bytes_written = 0
     try:
         connection.request("GET", encoded_path, headers={"Connection": "keep-alive"})
@@ -231,49 +338,72 @@ def _download_object_sync(
             if status in RETRYABLE_HTTP_STATUSES:
                 raise TimeoutError(str(error)) from error
             raise error
-        with part_path.open("wb") as stream:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            prefix=f".{destination.name}.",
+            suffix=".part",
+            dir=destination.parent,
+            delete=False,
+        ) as stream:
+            part_path = Path(stream.name)
             while chunk := response.read(DOWNLOAD_CHUNK_SIZE):
+                if cancel_event is not None and cancel_event.is_set():
+                    pool.discard(connection)
+                    stream.close()
+                    part_path.unlink(missing_ok=True)
+                    return 0
                 stream.write(chunk)
                 bytes_written += len(chunk)
+        if bytes_written != remote.size:
+            pool.discard(connection)
+            raise TimeoutError(
+                f"Incomplete download for {remote.key}: expected {remote.size} "
+                f"bytes, received {bytes_written}"
+            )
         if response.will_close:
             pool.discard(connection)
         else:
             pool.release(connection)
+        if cancel_event is not None and cancel_event.is_set():
+            part_path.unlink(missing_ok=True)
+            return 0
         os.replace(part_path, destination)
+        part_path = None
         return bytes_written
     except Exception:
         pool.discard(connection)
-        if part_path.exists():
-            try:
-                part_path.unlink()
-            except OSError:
-                pass
+        if part_path is not None:
+            part_path.unlink(missing_ok=True)
         raise
 
 
 async def _download_with_retries(
+    loop: asyncio.AbstractEventLoop,
+    executor: concurrent.futures.ThreadPoolExecutor,
     semaphore: asyncio.Semaphore,
     pool: _KeepAliveHTTPSPool,
     remote: RemoteObject,
     destination: Path,
     *,
     retries: int,
+    cancel_event: threading.Event,
 ) -> int:
     """Download one remote object under the shared concurrency semaphore with backoff."""
     async with semaphore:
         attempt = 0
         while True:
+            if cancel_event.is_set():
+                raise asyncio.CancelledError
             attempt += 1
             try:
-                return await asyncio.to_thread(
-                    _download_object_sync, pool, remote, destination
+                return await loop.run_in_executor(
+                    executor,
+                    lambda: _download_object_sync(
+                        pool, remote, destination, cancel_event=cancel_event
+                    ),
                 )
-            except (
-                OSError,
-                TimeoutError,
-                http.client.HTTPException,
-            ):
-                if attempt > retries:
+            except OSError, TimeoutError, http.client.HTTPException:
+                if attempt > retries or cancel_event.is_set():
                     raise
                 delay = RETRY_BASE_DELAY_SECONDS * (2 ** (attempt - 1))
                 await asyncio.sleep(delay)
@@ -293,10 +423,12 @@ async def download_spacenet2_aois_async(
 ) -> RawDownloadSummary:
     """Concurrently download raw SpaceNet 2 AOIs from public S3 HTTPS via ``asyncio``.
 
-    Lists all requested AOIs concurrently, verifies host free disk space before
-    writing, skips files already present with matching byte sizes, and streams
-    remaining objects across all AOIs through a single bounded concurrency pool
-    with keep-alive HTTPS connections.
+    Lists all requested AOIs concurrently (with retries), verifies host free
+    disk space before writing, skips files already present with matching byte
+    sizes, validates every destination stays inside the AOI folder, verifies
+    exact downloaded byte sizes before atomic rename, and streams remaining
+    objects across all AOIs through a single bounded concurrency pool with
+    keep-alive HTTPS connections.
 
     Args:
         aois: One or more official SpaceNet 2 AOI identifiers.
@@ -306,7 +438,7 @@ async def download_spacenet2_aois_async(
         subdirs: Product subdirectories to sync under each AOI.
         host: Public S3 HTTPS hostname.
         max_concurrency: Maximum concurrent in-flight file downloads across all AOIs.
-        retries: Retry attempts per file on transient network or HTTP 5xx/429 errors.
+        retries: Retry attempts per listing page or file on transient errors.
         timeout: Per-request socket timeout in seconds.
         allow_heavy_local: Bypass the local free-disk resource guard.
 
@@ -314,8 +446,8 @@ async def download_spacenet2_aois_async(
         Summary of downloaded and skipped file counts and total written bytes.
 
     Raises:
-        SpaceNetPreparationError: If no AOIs are given, an AOI is invalid, or
-            an AOI listing returns zero objects.
+        SpaceNetPreparationError: If no AOIs are given, an AOI is invalid, a
+            remote path escapes its AOI directory, or an AOI listing is empty.
         ResourceGuardError: If free disk space is below the required safety margin.
     """
     if not aois:
@@ -328,6 +460,12 @@ async def download_spacenet2_aois_async(
     normalized_aois = tuple(dict.fromkeys(parse_spacenet_aoi(aoi) for aoi in aois))
     resolved_raw_dir = raw_dir.resolve()
     pool = _KeepAliveHTTPSPool(host, timeout=timeout)
+    cancel_event = threading.Event()
+    loop = asyncio.get_running_loop()
+    worker_count = max(max_concurrency, len(normalized_aois))
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=worker_count, thread_name_prefix="canopy-s3"
+    )
 
     try:
         logger.info(
@@ -336,17 +474,24 @@ async def download_spacenet2_aois_async(
             ", ".join(aoi.value for aoi in normalized_aois),
         )
         list_tasks: dict[SpaceNetAOI, asyncio.Task[list[RemoteObject]]] = {}
-        async with asyncio.TaskGroup() as group:
-            for aoi in normalized_aois:
-                list_tasks[aoi] = group.create_task(
-                    asyncio.to_thread(
-                        _list_aoi_objects_sync,
-                        pool,
-                        aoi,
-                        source_split=source_split,
-                        subdirs=subdirs,
+        try:
+            async with asyncio.TaskGroup() as group:
+                for aoi in normalized_aois:
+                    list_tasks[aoi] = group.create_task(
+                        _list_aoi_objects_async(
+                            loop,
+                            executor,
+                            pool,
+                            aoi,
+                            source_split=source_split,
+                            subdirs=subdirs,
+                            retries=retries,
+                            cancel_event=cancel_event,
+                        )
                     )
-                )
+        except BaseException:
+            cancel_event.set()
+            raise
 
         pending: list[tuple[RemoteObject, Path]] = []
         skipped_files = 0
@@ -357,9 +502,9 @@ async def download_spacenet2_aois_async(
                     f"No SpaceNet 2 objects found for {aoi.value} under "
                     f"https://{host}/{SPACENET_S3_PREFIX}/{source_split}/{aoi.value}/"
                 )
-            aoi_root = resolved_raw_dir / aoi.value
+            aoi_root = (resolved_raw_dir / aoi.value).resolve()
             for remote in objects:
-                destination = aoi_root / remote.relative_path
+                destination = _resolve_contained_destination(aoi_root, remote)
                 if destination.is_file() and destination.stat().st_size == remote.size:
                     skipped_files += 1
                 else:
@@ -395,19 +540,26 @@ async def download_spacenet2_aois_async(
         )
         semaphore = asyncio.Semaphore(max_concurrency)
         download_tasks: list[asyncio.Task[int]] = []
-        async with asyncio.TaskGroup() as group:
-            for remote, destination in pending:
-                download_tasks.append(
-                    group.create_task(
-                        _download_with_retries(
-                            semaphore,
-                            pool,
-                            remote,
-                            destination,
-                            retries=retries,
+        try:
+            async with asyncio.TaskGroup() as group:
+                for remote, destination in pending:
+                    download_tasks.append(
+                        group.create_task(
+                            _download_with_retries(
+                                loop,
+                                executor,
+                                semaphore,
+                                pool,
+                                remote,
+                                destination,
+                                retries=retries,
+                                cancel_event=cancel_event,
+                            )
                         )
                     )
-                )
+        except BaseException:
+            cancel_event.set()
+            raise
 
         downloaded_bytes = sum(task.result() for task in download_tasks)
         logger.info(
@@ -424,6 +576,8 @@ async def download_spacenet2_aois_async(
             downloaded_bytes=downloaded_bytes,
         )
     finally:
+        cancel_event.set()
+        executor.shutdown(wait=True, cancel_futures=True)
         pool.close_all()
 
 

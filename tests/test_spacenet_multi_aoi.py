@@ -17,11 +17,14 @@ from canopy.data import spacenet_download
 from canopy.data.spacenet2 import prepare_spacenet2_from_raw
 from canopy.data.spacenet_download import (
     RemoteObject,
+    _download_object_sync,
+    _KeepAliveHTTPSPool,
     _parse_list_objects_v2,
     download_spacenet2_aois_async,
     extract_smoke_fixture,
 )
 from canopy.data.spacenet_tiles import (
+    RawDataSource,
     SpaceNetAOI,
     SpaceNetPreparationError,
     parse_spacenet_aoi,
@@ -29,6 +32,7 @@ from canopy.data.spacenet_tiles import (
 )
 from canopy.resources import HostResources, ResourceGuardError
 from canopy.training.config import load_experiment_config
+from workflows.backends.local import LocalBackend
 
 SMOKE_ARCHIVE = (
     Path(__file__).parent / "fixtures" / "spacenet2" / "paris-tiny" / "smoke-data.zip"
@@ -216,43 +220,119 @@ def test_parse_list_objects_v2_handles_pagination_and_directories() -> None:
     ]
 
 
+def test_parse_list_objects_v2_rejects_parent_escaping_keys() -> None:
+    """Reject S3 object keys containing parent traversal segments."""
+    xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+      <IsTruncated>false</IsTruncated>
+      <Contents>
+        <Key>spacenet/SN2_buildings/train/AOI_3_Paris/PS-RGB/../../../outside.tif</Key>
+        <Size>42</Size>
+      </Contents>
+    </ListBucketResult>"""
+    with pytest.raises(SpaceNetPreparationError, match="Unsafe remote object key"):
+        _parse_list_objects_v2(
+            xml,
+            aoi=SpaceNetAOI.PARIS,
+            aoi_prefix="spacenet/SN2_buildings/train/AOI_3_Paris/",
+        )
+
+
+def test_download_object_sync_rejects_truncated_response(tmp_path: Path) -> None:
+    """Raise retryable TimeoutError and remove temp file when fewer bytes arrive."""
+
+    class TruncatedResponse:
+        status = 200
+        will_close = True
+
+        def __init__(self) -> None:
+            self._chunks = [b"abc"]
+
+        def read(self, _size: int = -1) -> bytes:
+            return self._chunks.pop(0) if self._chunks else b""
+
+    class FakeConnection:
+        def request(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def getresponse(self) -> TruncatedResponse:
+            return TruncatedResponse()
+
+        def close(self) -> None:
+            pass
+
+    pool = _KeepAliveHTTPSPool("example.com", timeout=5.0)
+    pool.release(FakeConnection())  # type: ignore[arg-type]
+    destination = tmp_path / "img1.tif"
+    remote = RemoteObject(SpaceNetAOI.PARIS, "k1", 10, Path("PS-RGB/img1.tif"))
+
+    with pytest.raises(TimeoutError, match="Incomplete download"):
+        _download_object_sync(pool, remote, destination)
+
+    assert not destination.exists()
+    assert list(tmp_path.glob("*.part")) == []
+
+
 def test_async_downloader_runs_multi_aoi_concurrently_with_skip_and_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Concurrently sync multiple AOIs, skip matching files, and retry transient errors."""
+    """Concurrently sync multiple AOIs, retry listing & download errors, and skip matches."""
     raw_dir = tmp_path / "raw"
     existing = raw_dir / "AOI_3_Paris" / "PS-RGB" / "img1.tif"
     existing.parent.mkdir(parents=True)
     existing.write_bytes(b"1234")
 
-    remote_catalog = {
-        SpaceNetAOI.PARIS: [
-            RemoteObject(SpaceNetAOI.PARIS, "k1", 4, Path("PS-RGB/img1.tif")),
-            RemoteObject(
-                SpaceNetAOI.PARIS, "k2", 5, Path("geojson_buildings/img1.geojson")
-            ),
-        ],
-        SpaceNetAOI.VEGAS: [
-            RemoteObject(SpaceNetAOI.VEGAS, "k3", 6, Path("PS-RGB/img2.tif")),
-        ],
-    }
-    attempts: dict[str, int] = {}
+    list_attempts: dict[str, int] = {}
+    download_attempts: dict[str, int] = {}
 
-    def fake_list(pool, aoi, *, source_split, subdirs):
-        del pool, source_split, subdirs
-        return remote_catalog[aoi]
+    def fake_fetch_listing(pool, *, prefix: str, continuation_token: str | None = None):
+        del pool, continuation_token
+        list_attempts[prefix] = list_attempts.get(prefix, 0) + 1
+        if "AOI_2_Vegas/PS-RGB/" in prefix and list_attempts[prefix] == 1:
+            raise TimeoutError("transient 503 on listing")
+        if "AOI_3_Paris/PS-RGB/" in prefix:
+            entries = (
+                "<Contents>"
+                "<Key>spacenet/SN2_buildings/train/AOI_3_Paris/PS-RGB/img1.tif</Key>"
+                "<Size>4</Size>"
+                "</Contents>"
+            )
+        elif "AOI_3_Paris/geojson_buildings/" in prefix:
+            entries = (
+                "<Contents>"
+                "<Key>spacenet/SN2_buildings/train/AOI_3_Paris/geojson_buildings/img1.geojson</Key>"
+                "<Size>5</Size>"
+                "</Contents>"
+            )
+        elif "AOI_2_Vegas/PS-RGB/" in prefix:
+            entries = (
+                "<Contents>"
+                "<Key>spacenet/SN2_buildings/train/AOI_2_Vegas/PS-RGB/img2.tif</Key>"
+                "<Size>6</Size>"
+                "</Contents>"
+            )
+        else:
+            entries = ""
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            "<IsTruncated>false</IsTruncated>"
+            f"{entries}</ListBucketResult>"
+        ).encode()
 
-    def fake_download(pool, remote: RemoteObject, destination: Path) -> int:
-        del pool
-        attempts[remote.key] = attempts.get(remote.key, 0) + 1
-        if remote.key == "k3" and attempts[remote.key] == 1:
+    def fake_download(
+        pool, remote: RemoteObject, destination: Path, *, cancel_event=None
+    ) -> int:
+        del pool, cancel_event
+        download_attempts[remote.key] = download_attempts.get(remote.key, 0) + 1
+        if remote.key.endswith("img2.tif") and download_attempts[remote.key] == 1:
             raise TimeoutError("transient network hiccup")
         destination.parent.mkdir(parents=True, exist_ok=True)
         payload = b"x" * remote.size
         destination.write_bytes(payload)
         return len(payload)
 
-    monkeypatch.setattr(spacenet_download, "_list_aoi_objects_sync", fake_list)
+    monkeypatch.setattr(spacenet_download, "_fetch_s3_listing_page", fake_fetch_listing)
     monkeypatch.setattr(spacenet_download, "_download_object_sync", fake_download)
     monkeypatch.setattr(spacenet_download, "RETRY_BASE_DELAY_SECONDS", 0.001)
 
@@ -268,7 +348,11 @@ def test_async_downloader_runs_multi_aoi_concurrently_with_skip_and_retry(
     assert summary.skipped_files == 1
     assert summary.downloaded_files == 2
     assert summary.downloaded_bytes == 11
-    assert attempts == {"k2": 1, "k3": 2}
+    assert list_attempts["spacenet/SN2_buildings/train/AOI_2_Vegas/PS-RGB/"] == 2
+    assert (
+        download_attempts["spacenet/SN2_buildings/train/AOI_2_Vegas/PS-RGB/img2.tif"]
+        == 2
+    )
     assert (raw_dir / "AOI_2_Vegas" / "PS-RGB" / "img2.tif").read_bytes() == b"xxxxxx"
 
 
@@ -276,13 +360,24 @@ def test_async_downloader_enforces_disk_resource_guard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Block huge local downloads when host free disk space is too low."""
-    huge_object = RemoteObject(
-        SpaceNetAOI.PARIS, "big.tif", 5 * 1024**3, Path("PS-RGB/big.tif")
-    )
+    size_bytes = 5 * 1024**3
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+        "<IsTruncated>false</IsTruncated>"
+        "<Contents>"
+        "<Key>spacenet/SN2_buildings/train/AOI_3_Paris/PS-RGB/big.tif</Key>"
+        f"<Size>{size_bytes}</Size>"
+        "</Contents></ListBucketResult>"
+    ).encode()
     monkeypatch.setattr(
         spacenet_download,
-        "_list_aoi_objects_sync",
-        lambda pool, aoi, **kwargs: [huge_object],
+        "_fetch_s3_listing_page",
+        lambda pool, *, prefix, continuation_token=None: (
+            xml
+            if "PS-RGB" in prefix
+            else b'<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated></ListBucketResult>'
+        ),
     )
     monkeypatch.setattr(
         "canopy.resources.detect_host_resources",
@@ -294,6 +389,46 @@ def test_async_downloader_enforces_disk_resource_guard(
     with pytest.raises(ResourceGuardError, match="--allow-heavy-local"):
         asyncio.run(
             download_spacenet2_aois_async([SpaceNetAOI.PARIS], tmp_path / "raw")
+        )
+
+
+def test_local_backend_rejects_reusing_summary_only_snapshot(tmp_path: Path) -> None:
+    """Refuse local reuse if manifest.json exists without local image/mask files."""
+    prepared_dir = tmp_path / "prepared"
+    summary_dir = prepared_dir / "paris-full-1km"
+    summary_dir.mkdir(parents=True)
+    (summary_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "snapshot_id": "summary-only-123",
+                "aoi": "AOI_3_Paris",
+                "preparation": {"spatial_split": {"block_size_m": 1000.0}},
+                "samples": [
+                    {
+                        "tile_id": "AOI_3_Paris_img1",
+                        "split": "train",
+                        "image": "images/AOI_3_Paris_img1.tif",
+                        "mask": "masks/AOI_3_Paris_img1.tif",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    backend = LocalBackend(runs_dir=tmp_path / "runs")
+    with pytest.raises(SpaceNetPreparationError, match="missing local image/mask"):
+        backend.prepare_dataset(
+            dataset_name="paris-full-1km",
+            aois=(SpaceNetAOI.PARIS,),
+            raw_source=RawDataSource.SPACENET_S3,
+            raw_dir=tmp_path / "raw",
+            prepared_dir=prepared_dir,
+            block_size_m=1000.0,
+            validation_fraction=0.15,
+            test_fraction=0.15,
+            seed=42,
+            max_tiles=None,
+            reuse_existing=True,
         )
 
 
