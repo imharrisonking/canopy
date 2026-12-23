@@ -349,6 +349,12 @@ def evaluate_test_workflow(
             )
         )
         staged = executor.stage_dataset(manifest_path, resolved_dataset_name)
+        if staged.snapshot_id != training_result.snapshot_id:
+            raise ValueError(
+                f"Snapshot mismatch: manifest {manifest_path} has "
+                f"snapshot_id={staged.snapshot_id!r}, but run {local_run_dir} "
+                f"was trained on dataset_snapshot_id={training_result.snapshot_id!r}"
+            )
         return executor.evaluate(
             staged,
             training_result,

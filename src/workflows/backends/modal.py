@@ -508,6 +508,22 @@ def evaluate_remote(
         raise ValueError("split must be 'validation' or 'test'")
     manifest_path = _relative_volume_path(manifest_relative_path)
     run_dir = _relative_volume_path(run_path_relative)
+    manifest_snapshot_id = str(
+        json.loads(manifest_path.read_text(encoding="utf-8"))["snapshot_id"]
+    )
+    run_metadata_path = run_dir / "run.json"
+    if run_metadata_path.is_file():
+        run_snapshot_id = str(
+            json.loads(run_metadata_path.read_text(encoding="utf-8"))[
+                "dataset_snapshot_id"
+            ]
+        )
+        if manifest_snapshot_id != run_snapshot_id:
+            raise ValueError(
+                f"Modal evaluation snapshot mismatch: manifest {manifest_relative_path!r} "
+                f"has snapshot_id={manifest_snapshot_id!r}, but run {run_path_relative!r} "
+                f"was trained on dataset_snapshot_id={run_snapshot_id!r}"
+            )
     output_dir = run_dir / "evaluation" / split
     report, examples = evaluate_checkpoint(
         manifest_path,
@@ -970,6 +986,14 @@ class ModalBackend:
         """Return the clean local Git commit hash required for Modal runs."""
         return _git_revision()
 
+    def _require_mounted_volume(self) -> None:
+        """Reject mismatched Volume names before invoking fixed-mount Modal workers."""
+        if self.volume_name != VOLUME_NAME:
+            raise ValueError(
+                f"Remote Modal workers are bound to volume {VOLUME_NAME!r}; "
+                f"cannot invoke remote functions with volume_name={self.volume_name!r}"
+            )
+
     def download_raw_data(
         self,
         *,
@@ -1001,6 +1025,7 @@ class ModalBackend:
                 backend=BackendType.MODAL,
             )
 
+        self._require_mounted_volume()
         payload = self._invoke_download_raw_remote(
             [aoi.value for aoi in aois],
             max_concurrency=max_concurrency,
@@ -1063,6 +1088,7 @@ class ModalBackend:
                 reused=True,
             )
 
+        self._require_mounted_volume()
         remote_result = self._invoke_prepare_remote(
             dataset_name,
             [aoi.value for aoi in aois],
@@ -1151,6 +1177,7 @@ class ModalBackend:
         Returns:
             Summary of the completed run with local downloaded artifacts.
         """
+        self._require_mounted_volume()
         invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         source_revision = self._git_revision()
         remote_run_path = self._invoke_train_remote(
@@ -1189,6 +1216,7 @@ class ModalBackend:
         Returns:
             Evaluation metrics and local downloaded artifact paths.
         """
+        self._require_mounted_volume()
         remote_report_path = self._invoke_evaluate_remote(
             staged_dataset.execution_manifest,
             training_result.execution_run_path,
@@ -1224,6 +1252,7 @@ class ModalBackend:
         run_id: str | None = None,
     ) -> DetachedPipelineResult:
         """Submit a detached prepare -> train -> validation pipeline on Modal."""
+        self._require_mounted_volume()
         invocation_id = _validate_run_id(
             run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         )

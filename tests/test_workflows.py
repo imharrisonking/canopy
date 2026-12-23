@@ -643,3 +643,90 @@ def test_create_backend_modal_missing_extra_gives_actionable_error(
     monkeypatch.setattr(builtins, "__import__", fake_import)
     with pytest.raises(RuntimeError, match="uv sync --locked --extra workflows"):
         create_backend(backend=BackendType.MODAL)
+
+
+def test_evaluate_test_workflow_rejects_snapshot_id_mismatch(
+    tmp_path: Path,
+) -> None:
+    """Reject local held-out test evaluation when manifest and run snapshot IDs differ."""
+    prepared_dir = tmp_path / "prepared"
+    snapshot_dir = prepared_dir / "paris-tiny-smoke"
+    snapshot_dir.mkdir(parents=True)
+    (snapshot_dir / "manifest.json").write_text(
+        json.dumps({"snapshot_id": "manifest-snap-111"}), encoding="utf-8"
+    )
+
+    run_dir = tmp_path / "runs" / "20261223T000000Z-spacenet2-unet-smoke"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "run_id": "20261223T000000Z-spacenet2-unet-smoke",
+                "experiment": "spacenet2-unet-smoke",
+                "dataset_snapshot_id": "different-snap-999",
+                "git_revision": "deadbeef1234",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_dir / "best_model.json").write_text(
+        json.dumps({"epoch": 1, "validation": {"iou": 0.5}}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="Snapshot mismatch"):
+        evaluate_test_workflow(
+            "spacenet2-unet-smoke",
+            run_ref=str(run_dir),
+            prepared_dir=prepared_dir,
+        )
+
+
+def test_modal_evaluate_remote_rejects_snapshot_id_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject remote Modal evaluation when Volume manifest and run.json snapshot IDs differ."""
+    import workflows.backends.modal as modal_module
+
+    volume_root = tmp_path / "mnt" / "canopy"
+    manifest_dir = volume_root / "datasets" / "paris-full-1km"
+    manifest_dir.mkdir(parents=True)
+    (manifest_dir / "manifest.json").write_text(
+        json.dumps({"snapshot_id": "full-snap-111"}), encoding="utf-8"
+    )
+    run_dir = volume_root / "runs" / "inv-1" / "pilot-run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps({"dataset_snapshot_id": "pilot-snap-222"}), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(modal_module, "VOLUME_ROOT", volume_root)
+    with pytest.raises(ValueError, match="Modal evaluation snapshot mismatch"):
+        modal_module.evaluate_remote.local(
+            "datasets/paris-full-1km/manifest.json",
+            "runs/inv-1/pilot-run",
+            EvaluationSplit.TEST.value,
+        )
+
+
+def test_modal_backend_rejects_mismatched_volume_name_for_remote_workers(
+    tmp_path: Path,
+) -> None:
+    """Reject remote Modal invocations when volume_name does not match mounted Volume."""
+    backend = ModalBackend(runs_dir=tmp_path / "runs", volume_name="other-volume")
+    config_path = (
+        PROJECT_ROOT / "configs" / "experiments" / "spacenet2-unet-baseline.toml"
+    )
+    with pytest.raises(ValueError, match="Remote Modal workers are bound to volume"):
+        backend.run_detached_pipeline(
+            dataset_name="paris-full-1km",
+            aois=(SpaceNetAOI.PARIS,),
+            config_path=config_path,
+            raw_source=RawDataSource.SPACENET_S3,
+            block_size_m=1000.0,
+            validation_fraction=0.15,
+            test_fraction=0.15,
+            seed=42,
+            max_tiles=None,
+            reuse_existing=True,
+        )
