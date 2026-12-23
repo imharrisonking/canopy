@@ -17,7 +17,7 @@ breaking links or depending on repo-internal jargon.
 ## Directory & Asset Conventions
 
 - **Location:** Store tutorials under `tutorials/` (for example
-  `tutorials/01-spacenet2-data-and-modal-workflows.md`) and tracked figures under
+  `tutorials/01-data-and-modal-workflows.md`) and tracked figures under
   `tutorials/images/`.
 - **Self-contained links:** Reference tutorial figures with relative Markdown
   paths (for example `![Caption](images/figure.jpg)`), and use standard GitHub
