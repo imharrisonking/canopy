@@ -117,7 +117,7 @@ def test_parse_spacenet_aoi_validates_official_aois() -> None:
 
 def test_resolve_raw_aoi_directories_fails_fast_when_missing(tmp_path: Path) -> None:
     """Fail with an actionable message when raw AOI directories are absent or incomplete."""
-    with pytest.raises(SpaceNetPreparationError, match="download_raw_data_job"):
+    with pytest.raises(SpaceNetPreparationError, match="canopy-workflow download"):
         resolve_raw_aoi_directories(tmp_path, SpaceNetAOI.VEGAS)
 
     incomplete = tmp_path / "AOI_2_Vegas"

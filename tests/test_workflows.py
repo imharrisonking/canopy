@@ -1,29 +1,32 @@
-"""Offline unit and CPU integration tests for Canopy's Dagster workflows."""
+"""Offline unit and CPU integration tests for Canopy's lightweight workflows."""
 
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 from pathlib import Path
 
 import pytest
-from dagster import DagsterInstance, FilesystemIOManager
 
 from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI
 from workflows.backends.modal import ModalBackend
 from workflows.backends.protocol import (
     BackendType,
+    DetachedPipelineResult,
     DeviceType,
+    EvaluationResult,
     EvaluationSplit,
     StagedDataset,
+    TrainingResult,
 )
+from workflows.cli import main as workflow_cli_main
 from workflows.config import (
-    EXPERIMENT_PARTITIONS,
+    discover_experiment_names,
     load_workflow_experiment_settings,
     resolve_experiment_config_path,
 )
-from workflows.definitions import defs
-from workflows.resources import ComputeResource
+from workflows.runner import create_backend, evaluate_test_workflow
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,15 +51,10 @@ def test_core_package_has_no_orchestrator_or_modal_imports() -> None:
                 )
 
 
-def test_modal_module_does_not_import_dagster() -> None:
-    """Ensure the Modal GPU container can import ``workflows.backends.modal`` without Dagster."""
-    modal_import_chain = (
-        PROJECT_ROOT / "src" / "workflows" / "__init__.py",
-        PROJECT_ROOT / "src" / "workflows" / "backends" / "__init__.py",
-        PROJECT_ROOT / "src" / "workflows" / "backends" / "protocol.py",
-        PROJECT_ROOT / "src" / "workflows" / "backends" / "modal.py",
-    )
-    for path in modal_import_chain:
+def test_workflows_package_has_no_dagster_imports() -> None:
+    """Ensure ``src/workflows`` has zero Dagster imports after retirement."""
+    workflows_root = PROJECT_ROOT / "src" / "workflows"
+    for path in sorted(workflows_root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -70,31 +68,15 @@ def test_modal_module_does_not_import_dagster() -> None:
                 )
 
 
-def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
-    """Verify raw download and test evaluation are isolated as manual-only jobs."""
-    download_job = defs.resolve_job_def("download_raw_data_job")
-    train_job = defs.resolve_job_def("train_and_validate_job")
-    test_job = defs.resolve_job_def("evaluate_test_job")
-
-    assert set(download_job.graph.node_names()) == {"raw_spacenet2_data"}
-    assert set(train_job.graph.node_names()) == {
-        "spacenet2_snapshot",
-        "staged_dataset",
-        "trained_model",
-        "validation_evaluation",
-    }
-    assert "raw_spacenet2_data" not in train_job.graph.node_names()
-    assert "test_evaluation" not in train_job.graph.node_names()
-    assert set(test_job.graph.node_names()) == {"test_evaluation"}
-    assert list(defs.schedules or ()) == []
-    assert list(defs.sensors or ()) == []
-    partition_keys = set(EXPERIMENT_PARTITIONS.get_partition_keys())
+def test_experiment_discovery_and_settings(capsys: pytest.CaptureFixture[str]) -> None:
+    """Verify experiment TOML discovery, settings parsing, and ``list`` output."""
+    experiment_names = set(discover_experiment_names())
     assert {
         "spacenet2-unet-baseline",
         "spacenet2-unet-pilot-128",
         "spacenet2-unet-pilot-256",
         "spacenet2-unet-smoke",
-    }.issubset(partition_keys)
+    }.issubset(experiment_names)
 
     smoke_settings = load_workflow_experiment_settings(
         resolve_experiment_config_path("spacenet2-unet-smoke")
@@ -122,97 +104,93 @@ def test_workflow_jobs_isolate_held_out_test_evaluation() -> None:
     assert pilot_settings.max_tiles == 128
     assert pilot_settings.backend is BackendType.MODAL
 
+    assert workflow_cli_main(["list"]) == 0
+    stdout = capsys.readouterr().out
+    assert "spacenet2-unet-smoke" in stdout
+    assert "spacenet2-unet-baseline" in stdout
+
 
 @pytest.mark.integration
-def test_train_and_validate_then_manual_test_job_offline_cpu(tmp_path: Path) -> None:
-    """Run manual raw extraction, train/validate, and manual test job offline on CPU."""
+def test_workflow_cli_download_run_and_manual_test_offline_cpu(
+    tmp_path: Path,
+) -> None:
+    """Exercise download -> run -> evaluate-test offline on CPU with test isolation."""
     raw_dir = tmp_path / "raw"
     prepared_dir = tmp_path / "prepared"
     runs_dir = tmp_path / "runs"
-    io_dir = tmp_path / "dagster-io"
 
-    download_job = defs.resolve_job_def("download_raw_data_job")
-    train_job = defs.resolve_job_def("train_and_validate_job")
-    test_job = defs.resolve_job_def("evaluate_test_job")
-
-    compute_resource = ComputeResource(runs_dir=str(runs_dir))
-    io_manager = FilesystemIOManager(base_dir=str(io_dir))
-
-    with DagsterInstance.ephemeral() as instance:
-        download_result = download_job.execute_in_process(
-            instance=instance,
-            partition_key="spacenet2-unet-smoke",
-            resources={"compute": compute_resource, "io_manager": io_manager},
-            run_config={
-                "ops": {
-                    "raw_spacenet2_data": {
-                        "config": {
-                            "raw_dir": str(raw_dir),
-                        }
-                    }
-                }
-            },
+    assert (
+        workflow_cli_main(
+            [
+                "download",
+                "spacenet2-unet-smoke",
+                "--raw-dir",
+                str(raw_dir),
+            ]
         )
-        assert download_result.success
-        assert (raw_dir / "paris-tiny" / "PS-RGB").is_dir()
+        == 0
+    )
+    assert (raw_dir / "paris-tiny" / "PS-RGB").is_dir()
 
-        train_result = train_job.execute_in_process(
-            instance=instance,
-            partition_key="spacenet2-unet-smoke",
-            resources={"compute": compute_resource, "io_manager": io_manager},
-            run_config={
-                "ops": {
-                    "spacenet2_snapshot": {
-                        "config": {
-                            "raw_dir": str(raw_dir),
-                            "prepared_dir": str(prepared_dir),
-                        }
-                    },
-                    "validation_evaluation": {
-                        "config": {
-                            "gallery_count": 4,
-                            "gallery_seed": 42,
-                        }
-                    },
-                }
-            },
+    assert (
+        workflow_cli_main(
+            [
+                "run",
+                "spacenet2-unet-smoke",
+                "--raw-dir",
+                str(raw_dir),
+                "--prepared-dir",
+                str(prepared_dir),
+                "--runs-dir",
+                str(runs_dir),
+                "--gallery-count",
+                "4",
+                "--gallery-seed",
+                "42",
+            ]
         )
-        assert train_result.success
+        == 0
+    )
 
-        run_dirs = list(runs_dir.iterdir())
-        assert len(run_dirs) == 1
-        run_dir = run_dirs[0]
-        assert (run_dir / "best_model.pt").is_file()
-        assert (run_dir / "evaluation" / "validation" / "metrics.json").is_file()
-        assert (
-            run_dir / "evaluation" / "validation" / "prediction-gallery-preview-01.jpg"
-        ).is_file()
-        assert not (run_dir / "evaluation" / "test").exists()
+    run_dirs = list(runs_dir.iterdir())
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+    assert (run_dir / "best_model.pt").is_file()
+    assert (run_dir / "evaluation" / "validation" / "metrics.json").is_file()
+    assert (
+        run_dir / "evaluation" / "validation" / "prediction-gallery-preview-01.jpg"
+    ).is_file()
+    assert not (run_dir / "evaluation" / "test").exists()
 
-        test_result = test_job.execute_in_process(
-            instance=instance,
-            partition_key="spacenet2-unet-smoke",
-            resources={"compute": compute_resource, "io_manager": io_manager},
-            run_config={
-                "ops": {
-                    "test_evaluation": {
-                        "config": {
-                            "gallery_count": 4,
-                            "gallery_seed": 42,
-                        }
-                    }
-                }
-            },
+    with pytest.raises(SystemExit) as exc_info:
+        workflow_cli_main(["evaluate-test", "spacenet2-unet-smoke"])
+    assert exc_info.value.code == 2
+
+    assert (
+        workflow_cli_main(
+            [
+                "evaluate-test",
+                "spacenet2-unet-smoke",
+                "--run",
+                str(run_dir),
+                "--prepared-dir",
+                str(prepared_dir),
+                "--gallery-count",
+                "4",
+                "--gallery-seed",
+                "42",
+            ]
         )
-        assert test_result.success
+        == 0
+    )
 
-        test_report_path = run_dir / "evaluation" / "test" / "metrics.json"
-        assert test_report_path.is_file()
-        test_report = json.loads(test_report_path.read_text(encoding="utf-8"))
-        assert test_report["split"] == "test"
-        assert (
-            run_dir / "evaluation" / "test" / "prediction-gallery-preview-01.jpg"
-        ).is_file()
+    test_report_path = run_dir / "evaluation" / "test" / "metrics.json"
+    assert test_report_path.is_file()
+    test_report = json.loads(test_report_path.read_text(encoding="utf-8"))
+    assert test_report["split"] == "test"
+    assert (
+        run_dir / "evaluation" / "test" / "prediction-gallery-preview-01.jpg"
+    ).is_file()
 
 
 def test_modal_backend_skips_redundant_upload_when_snapshot_matches(
@@ -464,3 +442,204 @@ def test_modal_backend_remote_download_and_prepare_syncs_only_summary(
     )
     assert prepare_calls == []
     assert reused.reused is True
+
+
+def test_modal_backend_detached_pipeline_submission_and_cli(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Verify detached Modal pipeline submission offline and reject local --detach."""
+    spawn_calls: list[dict[str, object]] = []
+
+    def fake_spawn(self: ModalBackend, **kwargs: object) -> None:
+        del self
+        spawn_calls.append(dict(kwargs))
+
+    monkeypatch.setattr(ModalBackend, "_git_revision", lambda self: "cafebabe1234")
+    monkeypatch.setattr(ModalBackend, "_invoke_detached_pipeline_remote", fake_spawn)
+
+    backend = ModalBackend(runs_dir=tmp_path / "runs", volume_name="canopy-spacenet")
+    config_path = (
+        PROJECT_ROOT / "configs" / "experiments" / "spacenet2-unet-baseline.toml"
+    )
+    submitted = backend.run_detached_pipeline(
+        dataset_name="paris-full-1km",
+        aois=(SpaceNetAOI.PARIS,),
+        config_path=config_path,
+        raw_source=RawDataSource.SPACENET_S3,
+        block_size_m=1000.0,
+        validation_fraction=0.15,
+        test_fraction=0.15,
+        seed=42,
+        max_tiles=None,
+        reuse_existing=True,
+        run_id="detached-run-01",
+    )
+    assert isinstance(submitted, DetachedPipelineResult)
+    assert submitted.run_id == "detached-run-01"
+    assert submitted.backend is BackendType.MODAL
+    assert len(spawn_calls) == 1
+    assert spawn_calls[0]["config_name"] == "spacenet2-unet-baseline.toml"
+    assert spawn_calls[0]["run_id"] == "detached-run-01"
+
+    assert (
+        workflow_cli_main(
+            [
+                "run",
+                "spacenet2-unet-baseline",
+                "--detach",
+                "--run-id",
+                "detached-cli-02",
+                "--runs-dir",
+                str(tmp_path / "runs"),
+            ]
+        )
+        == 0
+    )
+    stdout = capsys.readouterr().out
+    assert "detached-cli-02" in stdout
+    assert "modal app logs canopy-spacenet-training" in stdout
+    assert "canopy-workflow sync runs/detached-cli-02" in stdout
+
+    # --detach must fail cleanly when targeting local execution.
+    assert workflow_cli_main(["run", "spacenet2-unet-smoke", "--detach"]) == 2
+    assert "--detach is only supported with --backend modal" in capsys.readouterr().err
+
+
+def test_modal_backend_sync_run_direct_and_nested(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Sync both a direct Modal run folder and a parent invocation folder."""
+
+    def fake_download(self: ModalBackend, remote_path: str, local_dest: Path) -> None:
+        del self
+        if remote_path == "runs/inv-1/20261223T000000Z-spacenet2-unet-baseline":
+            target = local_dest
+        else:
+            target = local_dest / "20261223T000000Z-spacenet2-unet-baseline"
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "run.json").write_text(
+            json.dumps(
+                {
+                    "run_id": "20261223T000000Z-spacenet2-unet-baseline",
+                    "experiment": "spacenet2-unet-baseline",
+                    "dataset_snapshot_id": "snap-777",
+                    "git_revision": "cafebabe1234",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (target / "best_model.json").write_text(
+            json.dumps({"epoch": 12, "validation": {"iou": 0.5099}}),
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr(ModalBackend, "_download_from_volume", fake_download)
+
+    backend = ModalBackend(runs_dir=tmp_path / "runs", volume_name="canopy-spacenet")
+    direct = backend.sync_run("runs/inv-1/20261223T000000Z-spacenet2-unet-baseline")
+    assert isinstance(direct, TrainingResult)
+    assert direct.best_epoch == 12
+    assert direct.best_validation_iou == pytest.approx(0.5099)
+
+    nested = backend.sync_run("runs/inv-1")
+    assert nested.execution_run_path == (
+        "runs/inv-1/20261223T000000Z-spacenet2-unet-baseline"
+    )
+
+    assert (
+        workflow_cli_main(
+            [
+                "sync",
+                "runs/inv-1",
+                "--runs-dir",
+                str(tmp_path / "runs"),
+            ]
+        )
+        == 0
+    )
+    assert "Synced Modal run 20261223T000000Z-spacenet2-unet-baseline" in (
+        capsys.readouterr().out
+    )
+
+
+def test_modal_evaluate_test_workflow_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify manual held-out test evaluation routes remote paths to ModalBackend."""
+    captured: list[tuple[str, str, EvaluationSplit]] = []
+
+    def fake_evaluate(
+        self: ModalBackend,
+        staged_dataset: StagedDataset,
+        training_result: TrainingResult,
+        *,
+        split: EvaluationSplit,
+        gallery_count: int = 8,
+        gallery_seed: int = 42,
+    ) -> EvaluationResult:
+        del self, gallery_count, gallery_seed
+        captured.append(
+            (
+                staged_dataset.execution_manifest,
+                training_result.execution_run_path,
+                split,
+            )
+        )
+        return EvaluationResult(
+            split=split,
+            snapshot_id="snap-777",
+            iou=0.4744,
+            dice=0.6435,
+            precision=0.61,
+            recall=0.68,
+            loss=0.39,
+            local_report_path=tmp_path / "metrics.json",
+            execution_report_path=(
+                f"{training_result.execution_run_path}/evaluation/test/metrics.json"
+            ),
+            gallery_pages=(),
+            backend=BackendType.MODAL,
+        )
+
+    monkeypatch.setattr(ModalBackend, "evaluate", fake_evaluate)
+
+    result = evaluate_test_workflow(
+        "spacenet2-unet-baseline",
+        run_ref="runs/inv-1/20261223T000000Z-spacenet2-unet-baseline",
+        runs_dir=tmp_path / "runs",
+    )
+    assert result.split is EvaluationSplit.TEST
+    assert result.iou == pytest.approx(0.4744)
+    assert captured == [
+        (
+            "datasets/paris-full-1km/manifest.json",
+            "runs/inv-1/20261223T000000Z-spacenet2-unet-baseline",
+            EvaluationSplit.TEST,
+        )
+    ]
+
+
+def test_create_backend_modal_missing_extra_gives_actionable_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail with a clear install command when modal is unavailable."""
+    real_import = builtins.__import__
+
+    def fake_import(
+        name: str,
+        globals: dict[str, object] | None = None,
+        locals: dict[str, object] | None = None,
+        fromlist: tuple[str, ...] = (),
+        level: int = 0,
+    ) -> object:
+        if name == "workflows.backends.modal":
+            raise ModuleNotFoundError("No module named 'modal'", name="modal")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(RuntimeError, match="uv sync --locked --extra workflows"):
+        create_backend(backend=BackendType.MODAL)

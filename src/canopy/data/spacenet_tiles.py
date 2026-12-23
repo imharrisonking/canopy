@@ -161,8 +161,8 @@ def resolve_raw_aoi_directories(
     if not aoi_root.is_dir():
         raise SpaceNetPreparationError(
             f"Raw data for {aoi.value} is missing at {aoi_root}. "
-            "Run the manual `download_raw_data_job` in Dagster (or extract/download "
-            f"the raw files into {aoi_root}) before preparing the dataset."
+            "Run the manual `canopy-workflow download <experiment>` command "
+            f"(or extract/download the raw files into {aoi_root}) before preparing the dataset."
         )
     images_dir = next(
         (
@@ -188,8 +188,8 @@ def resolve_raw_aoi_directories(
             missing_parts.append("labels (geojson_buildings/ or geojson/buildings/)")
         raise SpaceNetPreparationError(
             f"Raw directory {aoi_root} for {aoi.value} is incomplete; missing "
-            f"{' and '.join(missing_parts)}. Re-run `download_raw_data_job` to "
-            "populate the raw AOI directory."
+            f"{' and '.join(missing_parts)}. Re-run `canopy-workflow download <experiment>` "
+            "to populate the raw AOI directory."
         )
     return images_dir, labels_dir
 

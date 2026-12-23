@@ -42,6 +42,7 @@ class ModalAction(StrEnum):
     PREPARE = "prepare"
     TRAIN = "train"
     EVALUATE = "evaluate"
+    PIPELINE = "pipeline"
 
 
 @dataclass(frozen=True)
@@ -181,8 +182,31 @@ class EvaluationResult:
     backend: BackendType
 
 
+@dataclass(frozen=True)
+class DetachedPipelineResult:
+    """Summary of a detached end-to-end remote Modal pipeline submission.
+
+    Attributes:
+        run_id: Stable Modal invocation ID under ``runs/<run_id>/``.
+        dataset_name: Logical dataset directory name on the Modal Volume.
+        experiment_name: Experiment TOML filename baked into the Modal image.
+        source_revision: Clean local Git commit hash recorded for the run.
+        volume_name: Persistent Modal Volume name where outputs are written.
+        app_name: Modal app name for log monitoring.
+        backend: Execution backend (``BackendType.MODAL``).
+    """
+
+    run_id: str
+    dataset_name: str
+    experiment_name: str
+    source_revision: str
+    volume_name: str
+    app_name: str
+    backend: BackendType
+
+
 class ExecutionBackend(Protocol):
-    """Provider-neutral compute contract composed by ``ComputeResource``."""
+    """Provider-neutral compute contract composed by workflow runners."""
 
     def download_raw_data(
         self,

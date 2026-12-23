@@ -1,24 +1,16 @@
-"""Consolidated workflow defaults, enums, partitions, and Dagster config schemas."""
+"""Consolidated workflow defaults and experiment TOML settings."""
+
+from __future__ import annotations
 
 import tomllib
 from dataclasses import dataclass
-from enum import StrEnum
 from pathlib import Path
 
-from dagster import Config, StaticPartitionsDefinition
-
-from canopy.data.spacenet2 import (
-    DEFAULT_SEED,
-    DEFAULT_TEST_FRACTION,
-    DEFAULT_VALIDATION_FRACTION,
-)
-from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
 from canopy.data.spacenet_tiles import (
     RawDataSource,
     SpaceNetAOI,
     parse_spacenet_aoi,
 )
-from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.protocol import (
     BackendType,
     DeviceType,
@@ -49,14 +41,6 @@ DEFAULT_MODAL_ACTION = ModalAction.TRAIN
 DEFAULT_MODAL_MANIFEST = "datasets/paris-full-1km/manifest.json"
 DEFAULT_MODAL_CONFIG = DEFAULT_EXPERIMENT_CONFIG
 DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
-
-
-class AssetGroup(StrEnum):
-    """Dagster UI asset groups for Canopy workflows."""
-
-    DATA = "data"
-    TRAINING = "training"
-    EVALUATION = "evaluation"
 
 
 @dataclass(frozen=True)
@@ -176,17 +160,14 @@ def discover_experiment_names(
     return sorted(path.stem for path in experiments_dir.glob("*.toml"))
 
 
-EXPERIMENT_PARTITIONS = StaticPartitionsDefinition(discover_experiment_names())
-
-
 def resolve_experiment_config_path(config_ref: str) -> Path:
-    """Resolve an experiment partition key, filename, or path to a TOML file.
+    """Resolve an experiment name, filename, or path to a TOML file.
 
-    Accepts a partition key (``spacenet2-unet-baseline``), a bare filename
+    Accepts an experiment stem (``spacenet2-unet-baseline``), a bare filename
     (``spacenet2-unet-baseline.toml``), or an explicit filesystem path.
 
     Args:
-        config_ref: Experiment partition key, TOML filename, or path.
+        config_ref: Experiment stem, TOML filename, or path.
 
     Returns:
         Resolved path to the experiment configuration file.
@@ -207,44 +188,3 @@ def resolve_experiment_config_path(config_ref: str) -> Path:
         f"Experiment config not found: {config_ref!r} "
         f"(checked direct path and {DEFAULT_EXPERIMENTS_DIR})"
     )
-
-
-class RawDataConfig(Config):
-    """Inputs for the manual raw SpaceNet 2 download/extraction job."""
-
-    aois: list[str] | None = None
-    raw_source: str | None = None
-    raw_dir: str = DEFAULT_RAW_DIR
-    max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY
-    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL
-
-
-class DatasetConfig(Config):
-    """Inputs for preparing (or reusing) a versioned SpaceNet 2 snapshot."""
-
-    dataset_name: str | None = None
-    aois: list[str] | None = None
-    raw_source: str | None = None
-    raw_dir: str = DEFAULT_RAW_DIR
-    images_dir: str | None = None
-    labels_dir: str | None = None
-    prepared_dir: str = DEFAULT_PREPARED_DIR
-    validation_fraction: float = DEFAULT_VALIDATION_FRACTION
-    test_fraction: float = DEFAULT_TEST_FRACTION
-    seed: int = DEFAULT_SEED
-    max_tiles: int | None = None
-    reuse_existing: bool = True
-    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL
-
-
-class TrainingConfig(Config):
-    """Optional stable run ID for resuming a remote training run."""
-
-    run_id: str | None = None
-
-
-class EvaluationConfig(Config):
-    """Prediction gallery sampling settings for evaluation."""
-
-    gallery_count: int = DEFAULT_GALLERY_COUNT
-    gallery_seed: int = DEFAULT_GALLERY_SEED

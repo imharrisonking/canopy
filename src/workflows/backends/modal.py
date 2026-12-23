@@ -35,6 +35,7 @@ from canopy.data.spacenet_tiles import (
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.protocol import (
     BackendType,
+    DetachedPipelineResult,
     DeviceType,
     EvaluationResult,
     EvaluationSplit,
@@ -70,6 +71,12 @@ DATA_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
 DATA_PREPARE_TIMEOUT_SECONDS = 30 * 60
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
+PIPELINE_TIMEOUT_SECONDS = (
+    DATA_PREPARE_TIMEOUT_SECONDS
+    + PILOT_TRAIN_TIMEOUT_SECONDS
+    + PILOT_EVALUATION_TIMEOUT_SECONDS
+    + 10 * 60
+)
 DEFAULT_MODAL_ACTION = ModalAction.TRAIN
 DEFAULT_MODAL_MANIFEST = "datasets/paris-full-1km/manifest.json"
 DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
@@ -520,6 +527,91 @@ def evaluate_remote(
     return _volume_relative_path(report_path, VOLUME_ROOT)
 
 
+@app.function(
+    image=CPU_IMAGE,
+    cpu=1,
+    memory=2048,
+    timeout=PIPELINE_TIMEOUT_SECONDS,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def run_pipeline_remote(
+    *,
+    dataset_name: str,
+    aois: list[str],
+    config_name: str,
+    run_id: str,
+    source_revision: str,
+    raw_source: str = RawDataSource.SPACENET_S3.value,
+    block_size_m: float = DEFAULT_BLOCK_SIZE_M,
+    validation_fraction: float = DEFAULT_VALIDATION_FRACTION,
+    test_fraction: float = DEFAULT_TEST_FRACTION,
+    seed: int = DEFAULT_SEED,
+    max_tiles: int | None = None,
+    reuse_existing: bool = True,
+    gallery_count: int = DEFAULT_GALLERY_COUNT,
+    gallery_seed: int = DEFAULT_GALLERY_SEED,
+) -> dict[str, object]:
+    """Run prepare -> train -> validation evaluation sequentially inside Modal.
+
+    This lightweight CPU coordinator enables ``canopy-workflow run --detach``
+    to execute an entire cloud experiment without keeping a local terminal open.
+    Held-out test evaluation is intentionally never invoked here.
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logger.info(
+        "Starting Modal pipeline: dataset=%s config=%s run_id=%s source_revision=%s",
+        dataset_name,
+        config_name,
+        run_id,
+        source_revision[:12],
+    )
+    prepared = prepare_remote.remote(
+        dataset_name,
+        aois,
+        raw_source=raw_source,
+        block_size_m=block_size_m,
+        validation_fraction=validation_fraction,
+        test_fraction=test_fraction,
+        seed=seed,
+        max_tiles=max_tiles,
+        reuse_existing=reuse_existing,
+    )
+    manifest_relative_path = str(prepared["execution_manifest"])
+    remote_run_path = str(
+        train_remote.remote(
+            manifest_relative_path,
+            config_name,
+            run_id,
+            source_revision,
+        )
+    )
+    remote_report_path = str(
+        evaluate_remote.remote(
+            manifest_relative_path,
+            remote_run_path,
+            EvaluationSplit.VALIDATION.value,
+            gallery_count,
+            gallery_seed,
+        )
+    )
+    logger.info(
+        "Completed Modal pipeline: run_path=%s validation_report=%s",
+        remote_run_path,
+        remote_report_path,
+    )
+    return {
+        "dataset_name": dataset_name,
+        "snapshot_id": str(prepared["snapshot_id"]),
+        "execution_manifest": manifest_relative_path,
+        "run_id": run_id,
+        "execution_run_path": remote_run_path,
+        "execution_report_path": remote_report_path,
+    }
+
+
 @app.local_entrypoint()
 def main(
     action: str = DEFAULT_MODAL_ACTION,
@@ -533,24 +625,34 @@ def main(
     dataset_name: str = DEFAULT_MODAL_DATASET,
     aois: str = DEFAULT_MODAL_AOIS,
     raw_source: str = RawDataSource.SPACENET_S3.value,
+    block_size_m: float = DEFAULT_BLOCK_SIZE_M,
+    validation_fraction: float = DEFAULT_VALIDATION_FRACTION,
+    test_fraction: float = DEFAULT_TEST_FRACTION,
+    seed: int = DEFAULT_SEED,
     max_tiles: int = 0,
+    reuse_existing: bool = True,
     max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
 ) -> None:
     """Dispatch a local Modal command to Canopy's remote data/train/evaluate logic.
 
     Args:
-        action: ``download-raw``, ``prepare``, ``train``, or ``evaluate``.
+        action: ``download-raw``, ``prepare``, ``train``, ``evaluate``, or ``pipeline``.
         manifest: Prepared snapshot manifest path relative to the Modal Volume.
-        config: Experiment config filename for training.
+        config: Experiment config filename for training or pipeline runs.
         run_id: Optional stable ID for starting or resuming a Modal training call.
         run_path: Volume-relative run directory returned by the training action.
         split: Validation or test split for the evaluation action.
         gallery_count: Maximum validation/test examples to include in the gallery.
         gallery_seed: Seed used to sample foreground and empty examples.
-        dataset_name: Logical dataset directory name for ``prepare``.
-        aois: Comma-separated SpaceNet 2 AOI names for ``download-raw`` or ``prepare``.
-        raw_source: Raw layout (``spacenet-s3`` or ``smoke-fixture``) for ``prepare``.
-        max_tiles: Optional tile cap for ``prepare`` (``0`` means all tiles).
+        dataset_name: Logical dataset directory name for ``prepare`` or ``pipeline``.
+        aois: Comma-separated SpaceNet 2 AOI names for ``download-raw``, ``prepare``, or ``pipeline``.
+        raw_source: Raw layout (``spacenet-s3`` or ``smoke-fixture``) for ``prepare`` or ``pipeline``.
+        block_size_m: Spatial split block size in metres for ``prepare`` or ``pipeline``.
+        validation_fraction: Validation split fraction for ``prepare`` or ``pipeline``.
+        test_fraction: Test split fraction for ``prepare`` or ``pipeline``.
+        seed: Spatial split seed for ``prepare`` or ``pipeline``.
+        max_tiles: Optional tile cap for ``prepare`` or ``pipeline`` (``0`` means all tiles).
+        reuse_existing: Reuse an existing snapshot on the Modal Volume when present.
         max_concurrency: Concurrent HTTPS download limit for ``download-raw``.
 
     Raises:
@@ -575,7 +677,12 @@ def main(
             dataset_name,
             aoi_list,
             raw_source=raw_source,
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
             max_tiles=max_tiles or None,
+            reuse_existing=reuse_existing,
         )
         print(f"Prepared dataset in Modal Volume: {result}")
     elif action == ModalAction.TRAIN:
@@ -591,9 +698,35 @@ def main(
             manifest, run_path, split, gallery_count, gallery_seed
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
+    elif action == ModalAction.PIPELINE:
+        aoi_list = [
+            parse_spacenet_aoi(item.strip()).value
+            for item in aois.split(",")
+            if item.strip()
+        ]
+        invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        revision = _git_revision()
+        print(f"Modal run ID: {invocation_id}")
+        pipeline_summary = run_pipeline_remote.remote(
+            dataset_name=dataset_name,
+            aois=aoi_list,
+            config_name=config,
+            run_id=invocation_id,
+            source_revision=revision,
+            raw_source=raw_source,
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
+            max_tiles=max_tiles or None,
+            reuse_existing=reuse_existing,
+            gallery_count=gallery_count,
+            gallery_seed=gallery_seed,
+        )
+        print(f"Completed Modal pipeline: {pipeline_summary}")
     else:
         raise ValueError(
-            "action must be 'download-raw', 'prepare', 'train', or 'evaluate'"
+            "action must be 'download-raw', 'prepare', 'train', 'evaluate', or 'pipeline'"
         )
 
 
@@ -794,6 +927,43 @@ class ModalBackend:
                     gallery_count,
                     gallery_seed,
                 )
+            )
+
+    def _invoke_detached_pipeline_remote(
+        self,
+        *,
+        dataset_name: str,
+        aois: list[str],
+        config_name: str,
+        run_id: str,
+        source_revision: str,
+        raw_source: RawDataSource,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        gallery_count: int,
+        gallery_seed: int,
+    ) -> None:
+        """Spawn the end-to-end Modal pipeline detached from the local terminal."""
+        with modal.enable_output(), app.run(detach=True):
+            run_pipeline_remote.spawn(
+                dataset_name=dataset_name,
+                aois=aois,
+                config_name=config_name,
+                run_id=run_id,
+                source_revision=source_revision,
+                raw_source=raw_source.value,
+                block_size_m=block_size_m,
+                validation_fraction=validation_fraction,
+                test_fraction=test_fraction,
+                seed=seed,
+                max_tiles=max_tiles,
+                reuse_existing=reuse_existing,
+                gallery_count=gallery_count,
+                gallery_seed=gallery_seed,
             )
 
     def _git_revision(self) -> str:
@@ -1034,4 +1204,89 @@ class ModalBackend:
             execution_report_path=remote_report_path,
             split=split,
             backend=BackendType.MODAL,
+        )
+
+    def run_detached_pipeline(
+        self,
+        *,
+        dataset_name: str,
+        aois: tuple[SpaceNetAOI, ...],
+        config_path: Path,
+        raw_source: RawDataSource,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        gallery_count: int = DEFAULT_GALLERY_COUNT,
+        gallery_seed: int = DEFAULT_GALLERY_SEED,
+        run_id: str | None = None,
+    ) -> DetachedPipelineResult:
+        """Submit a detached prepare -> train -> validation pipeline on Modal."""
+        invocation_id = _validate_run_id(
+            run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        )
+        source_revision = self._git_revision()
+        self._invoke_detached_pipeline_remote(
+            dataset_name=dataset_name,
+            aois=[aoi.value for aoi in aois],
+            config_name=config_path.name,
+            run_id=invocation_id,
+            source_revision=source_revision,
+            raw_source=raw_source,
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
+            max_tiles=max_tiles,
+            reuse_existing=reuse_existing,
+            gallery_count=gallery_count,
+            gallery_seed=gallery_seed,
+        )
+        return DetachedPipelineResult(
+            run_id=invocation_id,
+            dataset_name=dataset_name,
+            experiment_name=config_path.name,
+            source_revision=source_revision,
+            volume_name=self.volume_name,
+            app_name=MODAL_APP_NAME,
+            backend=BackendType.MODAL,
+        )
+
+    def sync_run(self, remote_run_path: str) -> TrainingResult:
+        """Download a completed Modal run directory into local ``runs/``.
+
+        Accepts either a specific run folder
+        (``runs/<invocation_id>/<timestamp>-<experiment>``) or a parent
+        invocation folder (``runs/<invocation_id>``).
+        """
+        normalized = remote_run_path.strip().strip("/")
+        relative = PurePosixPath(normalized)
+        if not normalized or relative.is_absolute() or ".." in relative.parts:
+            raise ValueError(
+                "remote_run_path must be a relative Modal Volume path (for example "
+                "'runs/<run_id>/<timestamp>-<experiment>')"
+            )
+        local_dest = (self.runs_dir / relative.name).resolve()
+        self._download_from_volume(normalized, local_dest)
+
+        if (local_dest / "run.json").is_file():
+            return read_training_result(
+                local_dest,
+                execution_run_path=normalized,
+                backend=BackendType.MODAL,
+            )
+
+        nested_runs = sorted(local_dest.glob("*/run.json"))
+        if nested_runs:
+            run_dir = nested_runs[-1].parent
+            return read_training_result(
+                run_dir,
+                execution_run_path=f"{normalized}/{run_dir.name}",
+                backend=BackendType.MODAL,
+            )
+
+        raise FileNotFoundError(
+            f"Downloaded {normalized!r} to {local_dest}, but no run.json was found"
         )

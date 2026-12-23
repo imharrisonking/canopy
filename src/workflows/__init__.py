@@ -1,1 +1,1 @@
-"""Dagster orchestration and compute backends for Canopy."""
+"""Lightweight workflow CLI, runner, and compute backends for Canopy."""
