@@ -1,6 +1,6 @@
 # Canopy
 
-Canopy prepares SpaceNet 2 satellite imagery and building labels, trains segmentation models, and is developing area-based solar PV screening. The current reproducible baseline and workflow status are documented in the [project manual](docs/CONTENTS.md).
+Canopy prepares SpaceNet 2 satellite imagery and building labels, trains segmentation models, and is developing area-based solar PV screening. The current reproducible baseline and workflow status are documented in the [project manual](docs/CONTENTS.md), and step-by-step walkthroughs live under [tutorials](tutorials/README.md).
 
 ## Development setup
 

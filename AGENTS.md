@@ -4,6 +4,7 @@
 
 - Start at [docs/CONTENTS.md](docs/CONTENTS.md). Read the project-wide and domain pages relevant to the change, then any `AGENTS.md` files along the path you are editing.
 - Update the affected manual page in the same change when code changes a domain concept, an assumption, a boundary between stages, or how work is validated. Keep planned behaviour clearly labelled. Update `docs/CONTENTS.md` when a manual page is added, moved or removed.
+- Narrative walkthroughs live under [tutorials/](tutorials/README.md); use the workspace `update-tutorials` skill (`.agents/skills/update-tutorials/SKILL.md`, symlinked at `.claude/skills/update-tutorials`) when creating or updating them.
 - Add a nested `AGENTS.md` when a directory needs rules beyond its parent guide, and a local `README.md` when readers need orientation or entry points. Nested guides inherit parent rules; link to the canonical manual instead of repeating it.
 
 ## Build and validate
