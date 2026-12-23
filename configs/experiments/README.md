@@ -60,7 +60,7 @@ positive_weight = 10.0             # float > 0; foreground class weight in BCE l
 threshold = 0.5                    # float in [0, 1]; probability threshold for foreground mask
 checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpoint.pt writes
 
-[compute]                          # optional; read by Dagster workflows (ignored by canopy CLI)
+[compute]                          # optional; read by canopy-workflow (ignored by canopy CLI)
 backend = "modal"                  # "local" or "modal"
 # device = "cpu"                   # optional local PyTorch device when backend = "local"
 ```
