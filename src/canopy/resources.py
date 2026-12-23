@@ -21,6 +21,8 @@ SMOKE_MAX_EVALUATION_TILES = 16
 MIN_PREPARATION_RAM_GIB = 4.0
 MIN_PREPARATION_DISK_GIB = 4.0
 PREPARATION_DISK_MULTIPLIER = 2.5
+DOWNLOAD_DISK_MULTIPLIER = 1.25
+MIN_DOWNLOAD_DISK_GIB = 2.0
 
 MIN_CPU_TRAINING_RAM_GIB = 8.0
 MIN_CPU_TRAINING_CORES = 4
@@ -70,6 +72,54 @@ def detect_host_resources(*, disk_path: Path | None = None) -> HostResources:
         if disk_path is not None
         else None,
     )
+
+
+def check_local_download_resources(
+    *,
+    download_bytes: int,
+    target_dir: Path,
+    allow_heavy_local: bool = False,
+    host: HostResources | None = None,
+) -> None:
+    """Block large local raw-data downloads when free disk space is insufficient.
+
+    Args:
+        download_bytes: Estimated total bytes remaining to download.
+        target_dir: Local root directory receiving raw files.
+        allow_heavy_local: When ``True``, bypass the guard explicitly.
+        host: Optional pre-inspected host resources (primarily for testing).
+
+    Raises:
+        ResourceGuardError: If free disk space cannot safely accommodate the download.
+    """
+    if allow_heavy_local or download_bytes <= 0:
+        return
+    measured = host if host is not None else detect_host_resources(disk_path=target_dir)
+    if measured.free_disk_gib is None:
+        return
+    required_disk_gib = max(
+        (download_bytes * DOWNLOAD_DISK_MULTIPLIER) / BYTES_PER_GIB,
+        MIN_DOWNLOAD_DISK_GIB if download_bytes >= 100 * 1024 * 1024 else 0.0,
+    )
+    if measured.free_disk_gib < required_disk_gib:
+        download_gib = download_bytes / BYTES_PER_GIB
+        raise ResourceGuardError(
+            _format_guard_error(
+                operation="local raw SpaceNet 2 download",
+                workload=f"{download_gib:.2f} GiB pending",
+                reasons=[
+                    (
+                        f"free disk space is {measured.free_disk_gib:.2f} GiB "
+                        f"(need at least {required_disk_gib:.2f} GiB)"
+                    )
+                ],
+                guidance=(
+                    "Download raw AOIs directly onto the Modal Volume "
+                    "(compute.backend = 'modal' with `download_raw_data_job`), "
+                    f"free local disk space, or pass {OVERRIDE_FLAG} to override."
+                ),
+            )
+        )
 
 
 def check_local_preparation_resources(

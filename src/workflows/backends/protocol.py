@@ -8,6 +8,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
+from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
+from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 
 
@@ -36,33 +38,67 @@ class EvaluationSplit(StrEnum):
 class ModalAction(StrEnum):
     """Supported standalone Modal CLI entrypoint actions."""
 
+    DOWNLOAD_RAW = "download-raw"
+    PREPARE = "prepare"
     TRAIN = "train"
     EVALUATE = "evaluate"
 
 
 @dataclass(frozen=True)
+class RawDataResult:
+    """Summary of raw SpaceNet 2 AOI files populated on a compute backend.
+
+    Attributes:
+        aois: SpaceNet 2 AOIs requested for download or fixture extraction.
+        raw_source: Origin of the raw files (``spacenet-s3`` or ``smoke-fixture``).
+        raw_dir: Root raw directory (local path or Modal Volume-relative POSIX path).
+        downloaded_files: Count of newly downloaded or extracted files.
+        skipped_files: Count of existing files skipped because sizes matched.
+        downloaded_bytes: Total bytes written for newly fetched/extracted files.
+        backend: Backend that populated the raw files.
+    """
+
+    aois: tuple[SpaceNetAOI, ...]
+    raw_source: RawDataSource
+    raw_dir: str
+    downloaded_files: int
+    skipped_files: int
+    downloaded_bytes: int
+    backend: BackendType
+
+
+@dataclass(frozen=True)
 class PreparedSnapshot:
-    """Metadata for a locally prepared SpaceNet 2 snapshot.
+    """Metadata for a prepared SpaceNet 2 snapshot (local or Modal Volume).
 
     Attributes:
         dataset_name: Logical dataset directory name under the prepared root.
         snapshot_id: Content hash written into ``manifest.json``.
-        aoi: SpaceNet AOI identifier (for example ``AOI_3_Paris``).
+        aoi: Display AOI label recorded in ``manifest.json``.
+        aois: Ordered SpaceNet 2 AOIs included in the snapshot.
         block_size_m: Spatial split block size in metres.
         train_tiles: Number of tiles assigned to the train split.
         validation_tiles: Number of tiles assigned to the validation split.
         test_tiles: Number of tiles assigned to the held-out test split.
-        manifest_path: Absolute path to the local ``manifest.json``.
+        manifest_path: Absolute path to the local ``manifest.json`` copy.
+        execution_manifest: Manifest path used by the backend (local path or
+            volume-relative POSIX path).
+        backend: Backend that prepared or reused this snapshot.
+        reused: Whether an existing snapshot was reused without re-preparing.
     """
 
     dataset_name: str
     snapshot_id: str
     aoi: str
+    aois: tuple[str, ...]
     block_size_m: float
     train_tiles: int
     validation_tiles: int
     test_tiles: int
     manifest_path: Path
+    execution_manifest: str
+    backend: BackendType
+    reused: bool
 
 
 @dataclass(frozen=True)
@@ -148,6 +184,35 @@ class EvaluationResult:
 class ExecutionBackend(Protocol):
     """Provider-neutral compute contract composed by ``ComputeResource``."""
 
+    def download_raw_data(
+        self,
+        *,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+    ) -> RawDataResult:
+        """Populate raw SpaceNet 2 AOI directories on the backend's storage."""
+
+    def prepare_dataset(
+        self,
+        *,
+        dataset_name: str,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        prepared_dir: Path,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        images_dir: Path | None = None,
+        labels_dir: Path | None = None,
+    ) -> PreparedSnapshot:
+        """Prepare (or reuse) a versioned SpaceNet 2 snapshot on the backend."""
+
     def stage_dataset(
         self, local_manifest_path: Path, dataset_name: str
     ) -> StagedDataset:
@@ -200,6 +265,54 @@ class ExecutionBackend(Protocol):
         Returns:
             Evaluation metrics and local artifact paths.
         """
+
+
+def read_prepared_snapshot(
+    local_manifest_path: Path,
+    *,
+    dataset_name: str,
+    execution_manifest: str,
+    backend: BackendType,
+    reused: bool,
+) -> PreparedSnapshot:
+    """Build a typed ``PreparedSnapshot`` from a local ``manifest.json`` file.
+
+    Args:
+        local_manifest_path: Local path to the snapshot's ``manifest.json``.
+        dataset_name: Logical dataset directory name.
+        execution_manifest: Backend manifest path (local or Volume-relative).
+        backend: Backend that prepared or reused this snapshot.
+        reused: Whether an existing snapshot was reused.
+
+    Returns:
+        Typed summary of the prepared snapshot.
+    """
+    resolved_manifest = local_manifest_path.resolve(strict=True)
+    manifest = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+    counts = {
+        split: sum(sample["split"] == split for sample in manifest["samples"])
+        for split in ("train", "validation", "test")
+    }
+    raw_aois = manifest.get("aois")
+    aois = (
+        tuple(str(item) for item in raw_aois)
+        if isinstance(raw_aois, list) and raw_aois
+        else (str(manifest["aoi"]),)
+    )
+    return PreparedSnapshot(
+        dataset_name=dataset_name,
+        snapshot_id=str(manifest["snapshot_id"]),
+        aoi=str(manifest["aoi"]),
+        aois=aois,
+        block_size_m=float(manifest["preparation"]["spatial_split"]["block_size_m"]),
+        train_tiles=counts["train"],
+        validation_tiles=counts["validation"],
+        test_tiles=counts["test"],
+        manifest_path=resolved_manifest,
+        execution_manifest=execution_manifest,
+        backend=backend,
+        reused=reused,
+    )
 
 
 def read_training_result(

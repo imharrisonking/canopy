@@ -1,6 +1,6 @@
 """Typed records written to the SpaceNet snapshot manifest."""
 
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 type SplitName = Literal["train", "validation", "test"]
 
@@ -58,6 +58,7 @@ class Preparation(TypedDict):
     image_product: str
     source_split: str
     source_archive: str
+    source_archives: NotRequired[list[str]]
     max_tiles: int | None
     subset_selection: str
     label_crs_default: str
@@ -70,8 +71,10 @@ class SnapshotIdentity(TypedDict):
 
     dataset: str
     aoi: str
+    aois: NotRequired[list[str]]
     crs: str
     split_crs: str
+    split_crs_by_aoi: NotRequired[dict[str, str]]
     preparation: Preparation
     samples: list[SnapshotSample]
 
@@ -82,6 +85,8 @@ class SnapshotVisualisations(TypedDict):
     split_map: str
     split_map_satellite: str
     label_gallery: str
+    split_maps: NotRequired[dict[str, str]]
+    split_maps_satellite: NotRequired[dict[str, str]]
 
 
 class SnapshotManifest(SnapshotIdentity):

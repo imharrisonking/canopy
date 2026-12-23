@@ -18,6 +18,20 @@ from pathlib import Path, PurePosixPath
 
 import modal
 
+from canopy.data.spacenet2 import (
+    DEFAULT_BLOCK_SIZE_M,
+    DEFAULT_SEED,
+    DEFAULT_SOURCE_SPLIT,
+    DEFAULT_TEST_FRACTION,
+    DEFAULT_VALIDATION_FRACTION,
+)
+from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
+from canopy.data.spacenet_tiles import (
+    SMOKE_FIXTURE_DIR_NAME,
+    RawDataSource,
+    SpaceNetAOI,
+    parse_spacenet_aoi,
+)
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.protocol import (
     BackendType,
@@ -25,31 +39,59 @@ from workflows.backends.protocol import (
     EvaluationResult,
     EvaluationSplit,
     ModalAction,
+    PreparedSnapshot,
+    RawDataResult,
     StagedDataset,
     TrainingResult,
     read_evaluation_result,
+    read_prepared_snapshot,
     read_training_result,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+SMOKE_FIXTURE_ARCHIVE = (
+    PROJECT_ROOT / "tests" / "fixtures" / "spacenet2" / "paris-tiny" / "smoke-data.zip"
+)
 MODAL_APP_NAME = "canopy-spacenet-training"
 MODAL_PYTHON_VERSION = "3.15"
 MODAL_UV_VERSION = "0.13.13"
 MODAL_GPU = "A10"
 MODAL_CPU_CORES = 2
 MODAL_MEMORY_MIB = 16384
+MODAL_DATA_CPU_CORES = 4
+MODAL_DATA_MEMORY_MIB = 16384
 REMOTE_PROJECT_ROOT = Path("/root/canopy")
 REMOTE_CONFIG_ROOT = REMOTE_PROJECT_ROOT / "configs" / "experiments"
 DEFAULT_RUNS_DIR = Path("runs")
 VOLUME_NAME = "canopy-spacenet"
 VOLUME_ROOT = Path("/mnt/canopy")
 VOLUME = modal.Volume.from_name(VOLUME_NAME, version=2)
+DATA_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
+DATA_PREPARE_TIMEOUT_SECONDS = 30 * 60
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
 DEFAULT_MODAL_ACTION = ModalAction.TRAIN
-DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
+DEFAULT_MODAL_MANIFEST = "datasets/paris-full-1km/manifest.json"
 DEFAULT_MODAL_CONFIG = "spacenet2-unet-baseline.toml"
 DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
+DEFAULT_MODAL_DATASET = "paris-full-1km"
+DEFAULT_MODAL_AOIS = SpaceNetAOI.PARIS.value
+MODAL_SUMMARY_SUBDIR = "modal"
+
+CPU_IMAGE = (
+    modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
+    .apt_install("libexpat1")
+    .uv_sync(
+        uv_project_dir=str(PROJECT_ROOT),
+        uv_version=MODAL_UV_VERSION,
+    )
+    .add_local_python_source("canopy", copy=True)
+    .add_local_dir(
+        str(PROJECT_ROOT / "configs"),
+        remote_path=str(REMOTE_PROJECT_ROOT / "configs"),
+        copy=True,
+    )
+)
 
 IMAGE = (
     modal.Image.debian_slim(python_version=MODAL_PYTHON_VERSION)
@@ -195,6 +237,110 @@ def _git_revision() -> str:
             "Commit or stash local changes before starting a reproducible Modal run"
         )
     return revision.stdout.strip()
+
+
+@app.function(
+    image=CPU_IMAGE,
+    cpu=MODAL_DATA_CPU_CORES,
+    memory=MODAL_DATA_MEMORY_MIB,
+    timeout=DATA_DOWNLOAD_TIMEOUT_SECONDS,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def download_raw_remote(
+    aois: list[str],
+    *,
+    source_split: str = DEFAULT_SOURCE_SPLIT,
+    max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+) -> dict[str, object]:
+    """Download SpaceNet 2 AOIs from public S3 HTTPS directly onto the Modal Volume."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    from canopy.data.spacenet_download import download_spacenet2_aois
+
+    raw_root = VOLUME_ROOT / "raw"
+    summary = download_spacenet2_aois(
+        aois,
+        raw_root,
+        source_split=source_split,
+        max_concurrency=max_concurrency,
+        allow_heavy_local=True,
+    )
+    VOLUME.commit()
+    return {
+        "aois": [aoi.value for aoi in summary.aois],
+        "raw_dir": "raw",
+        "downloaded_files": summary.downloaded_files,
+        "skipped_files": summary.skipped_files,
+        "downloaded_bytes": summary.downloaded_bytes,
+    }
+
+
+@app.function(
+    image=CPU_IMAGE,
+    cpu=MODAL_DATA_CPU_CORES,
+    memory=MODAL_DATA_MEMORY_MIB,
+    timeout=DATA_PREPARE_TIMEOUT_SECONDS,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def prepare_remote(
+    dataset_name: str,
+    aois: list[str],
+    *,
+    raw_source: str = RawDataSource.SPACENET_S3.value,
+    block_size_m: float = DEFAULT_BLOCK_SIZE_M,
+    validation_fraction: float = DEFAULT_VALIDATION_FRACTION,
+    test_fraction: float = DEFAULT_TEST_FRACTION,
+    seed: int = DEFAULT_SEED,
+    max_tiles: int | None = None,
+    reuse_existing: bool = True,
+) -> dict[str, object]:
+    """Prepare (or reuse) a SpaceNet 2 snapshot directly on the Modal Volume."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    from canopy.data.spacenet2 import prepare_spacenet2_from_raw
+
+    _validate_run_id(dataset_name)
+    output_dir = VOLUME_ROOT / "datasets" / dataset_name
+    manifest_path = output_dir / "manifest.json"
+    reused = False
+    if reuse_existing and manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        actual_block = float(manifest["preparation"]["spatial_split"]["block_size_m"])
+        if actual_block != float(block_size_m):
+            raise ValueError(
+                f"Remote snapshot {dataset_name} has block_size_m={actual_block:g}, "
+                f"expected {float(block_size_m):g}"
+            )
+        reused = True
+        logger.info(
+            "Reusing remote Modal snapshot %s (%s)",
+            dataset_name,
+            str(manifest["snapshot_id"])[:12],
+        )
+    else:
+        manifest = prepare_spacenet2_from_raw(
+            raw_dir=VOLUME_ROOT / "raw",
+            output_dir=output_dir,
+            aois=aois,
+            raw_source=RawDataSource(raw_source),
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
+            max_tiles=max_tiles,
+            allow_heavy_local=True,
+        )
+        VOLUME.commit()
+    return {
+        "dataset_name": dataset_name,
+        "snapshot_id": str(manifest["snapshot_id"]),
+        "execution_manifest": f"datasets/{dataset_name}/manifest.json",
+        "reused": reused,
+    }
 
 
 @app.function(
@@ -384,11 +530,16 @@ def main(
     split: str = DEFAULT_MODAL_SPLIT,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
+    dataset_name: str = DEFAULT_MODAL_DATASET,
+    aois: str = DEFAULT_MODAL_AOIS,
+    raw_source: str = RawDataSource.SPACENET_S3.value,
+    max_tiles: int = 0,
+    max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
 ) -> None:
-    """Dispatch a local Modal command to Canopy's remote train/evaluate logic.
+    """Dispatch a local Modal command to Canopy's remote data/train/evaluate logic.
 
     Args:
-        action: ``train`` or ``evaluate``.
+        action: ``download-raw``, ``prepare``, ``train``, or ``evaluate``.
         manifest: Prepared snapshot manifest path relative to the Modal Volume.
         config: Experiment config filename for training.
         run_id: Optional stable ID for starting or resuming a Modal training call.
@@ -396,12 +547,38 @@ def main(
         split: Validation or test split for the evaluation action.
         gallery_count: Maximum validation/test examples to include in the gallery.
         gallery_seed: Seed used to sample foreground and empty examples.
+        dataset_name: Logical dataset directory name for ``prepare``.
+        aois: Comma-separated SpaceNet 2 AOI names for ``download-raw`` or ``prepare``.
+        raw_source: Raw layout (``spacenet-s3`` or ``smoke-fixture``) for ``prepare``.
+        max_tiles: Optional tile cap for ``prepare`` (``0`` means all tiles).
+        max_concurrency: Concurrent HTTPS download limit for ``download-raw``.
 
     Raises:
         ValueError: If the action is invalid or evaluation lacks a run path.
         RuntimeError: If source code is dirty or lacks Git metadata.
     """
-    if action == ModalAction.TRAIN:
+    if action == ModalAction.DOWNLOAD_RAW:
+        aoi_list = [
+            parse_spacenet_aoi(item.strip()).value
+            for item in aois.split(",")
+            if item.strip()
+        ]
+        summary = download_raw_remote.remote(aoi_list, max_concurrency=max_concurrency)
+        print(f"Downloaded raw AOIs to Modal Volume: {summary}")
+    elif action == ModalAction.PREPARE:
+        aoi_list = [
+            parse_spacenet_aoi(item.strip()).value
+            for item in aois.split(",")
+            if item.strip()
+        ]
+        result = prepare_remote.remote(
+            dataset_name,
+            aoi_list,
+            raw_source=raw_source,
+            max_tiles=max_tiles or None,
+        )
+        print(f"Prepared dataset in Modal Volume: {result}")
+    elif action == ModalAction.TRAIN:
         invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         revision = _git_revision()
         print(f"Modal run ID: {invocation_id}")
@@ -415,7 +592,9 @@ def main(
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
     else:
-        raise ValueError("action must be 'train' or 'evaluate'")
+        raise ValueError(
+            "action must be 'download-raw', 'prepare', 'train', or 'evaluate'"
+        )
 
 
 class ModalBackend:
@@ -509,6 +688,76 @@ class ModalBackend:
             check=True,
         )
 
+    def _download_file_from_volume(self, remote_path: str, local_file: Path) -> None:
+        """Download a single file from the Modal Volume to ``local_file``."""
+        modal_cli = self._modal_cli()
+        local_file.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                modal_cli,
+                "volume",
+                "get",
+                "--force",
+                self.volume_name,
+                remote_path.lstrip("/"),
+                str(local_file),
+            ],
+            check=True,
+        )
+
+    def _download_snapshot_summary(
+        self, dataset_name: str, local_snapshot_dir: Path
+    ) -> Path:
+        """Pull only ``manifest.json`` and ``previews/`` from a remote snapshot."""
+        remote_dir = f"datasets/{dataset_name}"
+        local_manifest = local_snapshot_dir / "manifest.json"
+        self._download_file_from_volume(f"{remote_dir}/manifest.json", local_manifest)
+        self._download_from_volume(
+            f"{remote_dir}/previews", local_snapshot_dir / "previews"
+        )
+        return local_manifest
+
+    def _invoke_download_raw_remote(
+        self,
+        aois: list[str],
+        *,
+        max_concurrency: int,
+    ) -> dict[str, object]:
+        """Invoke the remote CPU Modal raw-data download function."""
+        with modal.enable_output(), app.run():
+            return dict(
+                download_raw_remote.remote(aois, max_concurrency=max_concurrency)
+            )
+
+    def _invoke_prepare_remote(
+        self,
+        dataset_name: str,
+        aois: list[str],
+        *,
+        raw_source: RawDataSource,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+    ) -> dict[str, object]:
+        """Invoke the remote CPU Modal dataset preparation function."""
+        with modal.enable_output(), app.run():
+            return dict(
+                prepare_remote.remote(
+                    dataset_name,
+                    aois,
+                    raw_source=raw_source.value,
+                    block_size_m=block_size_m,
+                    validation_fraction=validation_fraction,
+                    test_fraction=test_fraction,
+                    seed=seed,
+                    max_tiles=max_tiles,
+                    reuse_existing=reuse_existing,
+                )
+            )
+
     def _invoke_train_remote(
         self,
         manifest_relative_path: str,
@@ -550,6 +799,121 @@ class ModalBackend:
     def _git_revision(self) -> str:
         """Return the clean local Git commit hash required for Modal runs."""
         return _git_revision()
+
+    def download_raw_data(
+        self,
+        *,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+    ) -> RawDataResult:
+        """Populate ``raw/<AOI>/`` (or ``raw/paris-tiny/``) on the Modal Volume."""
+        del raw_dir
+        if raw_source is RawDataSource.SMOKE_FIXTURE:
+            from canopy.data.spacenet_download import extract_smoke_fixture
+
+            with tempfile.TemporaryDirectory(prefix="canopy-modal-smoke-") as tmp_dir:
+                summary = extract_smoke_fixture(
+                    Path(tmp_dir), archive_path=SMOKE_FIXTURE_ARCHIVE
+                )
+                self._upload_snapshot(
+                    Path(tmp_dir) / SMOKE_FIXTURE_DIR_NAME,
+                    f"raw/{SMOKE_FIXTURE_DIR_NAME}",
+                )
+            return RawDataResult(
+                aois=summary.aois,
+                raw_source=raw_source,
+                raw_dir=f"raw/{SMOKE_FIXTURE_DIR_NAME}",
+                downloaded_files=summary.downloaded_files,
+                skipped_files=summary.skipped_files,
+                downloaded_bytes=summary.downloaded_bytes,
+                backend=BackendType.MODAL,
+            )
+
+        payload = self._invoke_download_raw_remote(
+            [aoi.value for aoi in aois],
+            max_concurrency=max_concurrency,
+        )
+        return RawDataResult(
+            aois=aois,
+            raw_source=raw_source,
+            raw_dir=str(payload.get("raw_dir", "raw")),
+            downloaded_files=int(payload["downloaded_files"]),
+            skipped_files=int(payload["skipped_files"]),
+            downloaded_bytes=int(payload["downloaded_bytes"]),
+            backend=BackendType.MODAL,
+        )
+
+    def prepare_dataset(
+        self,
+        *,
+        dataset_name: str,
+        aois: tuple[SpaceNetAOI, ...],
+        raw_source: RawDataSource,
+        raw_dir: Path,
+        prepared_dir: Path,
+        block_size_m: float,
+        validation_fraction: float,
+        test_fraction: float,
+        seed: int,
+        max_tiles: int | None,
+        reuse_existing: bool,
+        images_dir: Path | None = None,
+        labels_dir: Path | None = None,
+    ) -> PreparedSnapshot:
+        """Prepare (or reuse) a snapshot on the Modal Volume and sync manifest + previews."""
+        del raw_dir, images_dir, labels_dir
+        remote_manifest = f"datasets/{dataset_name}/manifest.json"
+        local_snapshot_dir = (
+            prepared_dir / MODAL_SUMMARY_SUBDIR / dataset_name
+        ).resolve()
+
+        if (
+            reuse_existing
+            and self._read_remote_snapshot_id(remote_manifest) is not None
+        ):
+            local_manifest = self._download_snapshot_summary(
+                dataset_name, local_snapshot_dir
+            )
+            manifest = json.loads(local_manifest.read_text(encoding="utf-8"))
+            actual_block = float(
+                manifest["preparation"]["spatial_split"]["block_size_m"]
+            )
+            if actual_block != float(block_size_m):
+                raise ValueError(
+                    f"Remote Modal snapshot {dataset_name} has block_size_m="
+                    f"{actual_block:g}, expected {float(block_size_m):g}"
+                )
+            return read_prepared_snapshot(
+                local_manifest,
+                dataset_name=dataset_name,
+                execution_manifest=remote_manifest,
+                backend=BackendType.MODAL,
+                reused=True,
+            )
+
+        remote_result = self._invoke_prepare_remote(
+            dataset_name,
+            [aoi.value for aoi in aois],
+            raw_source=raw_source,
+            block_size_m=block_size_m,
+            validation_fraction=validation_fraction,
+            test_fraction=test_fraction,
+            seed=seed,
+            max_tiles=max_tiles,
+            reuse_existing=reuse_existing,
+        )
+        local_manifest = self._download_snapshot_summary(
+            dataset_name, local_snapshot_dir
+        )
+        return read_prepared_snapshot(
+            local_manifest,
+            dataset_name=dataset_name,
+            execution_manifest=str(remote_result["execution_manifest"]),
+            backend=BackendType.MODAL,
+            reused=bool(remote_result.get("reused", False)),
+        )
 
     def stage_dataset(
         self, local_manifest_path: Path, dataset_name: str

@@ -81,9 +81,10 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 
 ### 3. Prepare and upload the full snapshot
 
-- Prepare the chosen SpaceNet 2 AOI with `canopy prepare-spacenet2 --config configs/experiments/spacenet2-unet-baseline.toml` on a machine with enough local disk, then upload the prepared snapshot to the Modal Volume. This uses the baseline config's 1 km density-stratified spatial blocks with centroid tile assignment. Do not use the four-tile fixture or a tiny `--max-tiles` subset for a benchmark run.
-- Inspect the manifest, split counts, `previews/split-map.png`, `previews/split-map-satellite.png`, and `previews/label-gallery.png`. Record the snapshot ID and resolve any split or alignment concerns before training.
-- The Modal function reads the prepared manifest and raster files from the mounted Volume; it does not fetch data during the training loop.
+- For low-RAM/low-disk development machines, populate raw SpaceNet 2 AOIs and prepare the snapshot directly on the Modal Volume using the CPU-only Modal workers (either via Dagster's `download_raw_data_job` + `train_and_validate_job`, or standalone `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris` followed by `--action prepare --dataset-name paris-full-1km --aois AOI_3_Paris`). Only `manifest.json` and `previews/` need to be downloaded locally to inspect split counts and QA maps.
+- Alternatively, on a workstation with sufficient local RAM and disk, prepare locally with `canopy prepare-spacenet2 --config configs/experiments/spacenet2-unet-baseline.toml` (reading from `data/raw/<AOI>/` and writing to `data/prepared/<dataset.name>/`) and upload to the Modal Volume. Do not use the four-tile fixture or a tiny `--max-tiles` subset for a benchmark run.
+- Inspect the manifest, split counts, `previews/split-map.png`, `previews/split-map-satellite.png` (or per-AOI split maps for multi-AOI snapshots), and `previews/label-gallery.png`. Record the snapshot ID and resolve any split or alignment concerns before training.
+- The Modal training function reads the prepared manifest and raster files from the mounted Volume; it does not fetch data during the training loop.
 
 ### 3a. Completed Modal runs (pilots and full-AOI baseline)
 

@@ -12,6 +12,12 @@ from canopy.data.spacenet2 import (
     DEFAULT_TEST_FRACTION,
     DEFAULT_VALIDATION_FRACTION,
 )
+from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
+from canopy.data.spacenet_tiles import (
+    RawDataSource,
+    SpaceNetAOI,
+    parse_spacenet_aoi,
+)
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from workflows.backends.protocol import (
     BackendType,
@@ -22,6 +28,9 @@ from workflows.backends.protocol import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EXPERIMENTS_DIR = PROJECT_ROOT / "configs" / "experiments"
+SMOKE_FIXTURE_ARCHIVE = (
+    PROJECT_ROOT / "tests" / "fixtures" / "spacenet2" / "paris-tiny" / "smoke-data.zip"
+)
 
 DEFAULT_BACKEND = BackendType.LOCAL
 DEFAULT_DEVICE = DeviceType.CPU
@@ -29,14 +38,15 @@ DEFAULT_RUNS_DIR = Path("runs")
 DEFAULT_VOLUME_NAME = "canopy-spacenet"
 DEFAULT_ALLOW_HEAVY_LOCAL = False
 
-DEFAULT_AOI = "AOI_3_Paris"
-DEFAULT_IMAGES_DIR = "data/raw-inputs/spacenet2/paris-tiny/PS-RGB"
-DEFAULT_LABELS_DIR = "data/raw-inputs/spacenet2/paris-tiny/geojson_buildings"
-DEFAULT_PREPARED_DIR = "data/spacenet/prepared"
+DEFAULT_AOI = SpaceNetAOI.PARIS
+DEFAULT_AOIS = (SpaceNetAOI.PARIS,)
+DEFAULT_RAW_SOURCE = RawDataSource.SPACENET_S3
+DEFAULT_RAW_DIR = "data/raw"
+DEFAULT_PREPARED_DIR = "data/prepared"
 DEFAULT_EXPERIMENT_CONFIG = "spacenet2-unet-baseline.toml"
 
 DEFAULT_MODAL_ACTION = ModalAction.TRAIN
-DEFAULT_MODAL_MANIFEST = "datasets/paris-train-v1/manifest.json"
+DEFAULT_MODAL_MANIFEST = "datasets/paris-full-1km/manifest.json"
 DEFAULT_MODAL_CONFIG = DEFAULT_EXPERIMENT_CONFIG
 DEFAULT_MODAL_SPLIT = EvaluationSplit.VALIDATION
 
@@ -55,19 +65,23 @@ class WorkflowExperimentSettings:
 
     Attributes:
         dataset_name: Optional logical dataset name under ``dataset.name``.
+        aois: Ordered SpaceNet 2 AOIs from ``dataset.aois`` (defaults to Paris).
+        raw_source: Raw data origin from ``dataset.raw_source``.
         max_tiles: Optional stratified tile cap under ``dataset.max_tiles``.
         backend: Execution backend from ``[compute].backend`` (defaults to ``local``).
         device: Local PyTorch device from ``[compute].device`` (defaults to ``cpu``).
     """
 
     dataset_name: str | None
+    aois: tuple[SpaceNetAOI, ...]
+    raw_source: RawDataSource
     max_tiles: int | None
     backend: BackendType
     device: DeviceType
 
 
 def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSettings:
-    """Read optional workflow settings (``dataset.name``, ``dataset.max_tiles``, ``[compute]``).
+    """Read optional workflow settings (``dataset.*`` and ``[compute]``).
 
     Core ``canopy.training.config`` validates the portable ML sections and remains
     unaware of orchestrator or cloud provider settings.
@@ -76,12 +90,12 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
         config_path: Resolved path to a versioned experiment TOML file.
 
     Returns:
-        Parsed dataset name, optional tile cap, and compute backend/device defaults.
+        Parsed dataset name, AOIs, raw source, optional tile cap, and compute defaults.
 
     Raises:
         TypeError: If ``dataset`` or ``[compute]`` fields have invalid types.
-        ValueError: If ``dataset.name`` is empty, ``max_tiles < 3``, or compute
-            enum values are invalid.
+        ValueError: If ``dataset.name`` is empty, ``aois`` is empty/invalid,
+            ``max_tiles < 3``, or enum values are invalid.
     """
     with config_path.open("rb") as stream:
         raw: object = tomllib.load(stream)
@@ -89,6 +103,8 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
         raise TypeError("Experiment config must be a TOML table")
 
     dataset_name: str | None = None
+    aois: tuple[SpaceNetAOI, ...] = DEFAULT_AOIS
+    raw_source = DEFAULT_RAW_SOURCE
     max_tiles: int | None = None
     dataset_section = raw.get("dataset")
     if isinstance(dataset_section, dict):
@@ -97,6 +113,20 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
             if not isinstance(raw_name, str) or not raw_name.strip():
                 raise ValueError("dataset.name must be a non-empty string")
             dataset_name = raw_name
+        if "aois" in dataset_section:
+            raw_aois = dataset_section["aois"]
+            if not isinstance(raw_aois, list) or not all(
+                isinstance(item, str) for item in raw_aois
+            ):
+                raise TypeError("dataset.aois must be a list of AOI strings")
+            if not raw_aois:
+                raise ValueError("dataset.aois must contain at least one AOI")
+            aois = tuple(dict.fromkeys(parse_spacenet_aoi(item) for item in raw_aois))
+        if "raw_source" in dataset_section:
+            raw_source_value = dataset_section["raw_source"]
+            if not isinstance(raw_source_value, str):
+                raise TypeError("dataset.raw_source must be a string")
+            raw_source = RawDataSource(raw_source_value)
         if "max_tiles" in dataset_section:
             raw_max_tiles = dataset_section["max_tiles"]
             if isinstance(raw_max_tiles, bool) or not isinstance(raw_max_tiles, int):
@@ -124,6 +154,8 @@ def load_workflow_experiment_settings(config_path: Path) -> WorkflowExperimentSe
 
     return WorkflowExperimentSettings(
         dataset_name=dataset_name,
+        aois=aois,
+        raw_source=raw_source,
         max_tiles=max_tiles,
         backend=backend,
         device=device,
@@ -177,13 +209,25 @@ def resolve_experiment_config_path(config_ref: str) -> Path:
     )
 
 
+class RawDataConfig(Config):
+    """Inputs for the manual raw SpaceNet 2 download/extraction job."""
+
+    aois: list[str] | None = None
+    raw_source: str | None = None
+    raw_dir: str = DEFAULT_RAW_DIR
+    max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY
+    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL
+
+
 class DatasetConfig(Config):
-    """Inputs for preparing a versioned SpaceNet 2 snapshot."""
+    """Inputs for preparing (or reusing) a versioned SpaceNet 2 snapshot."""
 
     dataset_name: str | None = None
-    aoi: str = DEFAULT_AOI
-    images_dir: str = DEFAULT_IMAGES_DIR
-    labels_dir: str = DEFAULT_LABELS_DIR
+    aois: list[str] | None = None
+    raw_source: str | None = None
+    raw_dir: str = DEFAULT_RAW_DIR
+    images_dir: str | None = None
+    labels_dir: str | None = None
     prepared_dir: str = DEFAULT_PREPARED_DIR
     validation_fraction: float = DEFAULT_VALIDATION_FRACTION
     test_fraction: float = DEFAULT_TEST_FRACTION

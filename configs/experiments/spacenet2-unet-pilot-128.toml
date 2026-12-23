@@ -10,6 +10,7 @@ base_channels = 16
 
 [dataset]
 name = "paris-pilot-128"
+aois = ["AOI_3_Paris"]
 max_tiles = 128
 image_scale = 2047.0
 block_size_m = 1000.0

@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import sys
+import tomllib
 from pathlib import Path
 
 from canopy.data.spacenet2 import (
@@ -15,14 +16,20 @@ from canopy.data.spacenet2 import (
     DEFAULT_SOURCE_SPLIT,
     DEFAULT_TEST_FRACTION,
     DEFAULT_VALIDATION_FRACTION,
+    RawDataSource,
     SpaceNetPreparationError,
     prepare_spacenet2,
+    prepare_spacenet2_from_raw,
 )
 from canopy.data.spacenet2 import (
     DEFAULT_GALLERY_COUNT as DEFAULT_PREPARATION_GALLERY_COUNT,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
+
+DEFAULT_RAW_DIR = Path("data/raw")
+DEFAULT_PREPARED_DIR = Path("data/prepared")
+DEFAULT_RUNS_DIR = Path("runs")
 
 
 def _train(args: argparse.Namespace) -> int:
@@ -130,6 +137,18 @@ def _evaluate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _read_config_dataset_name(config_path: Path) -> str | None:
+    """Read optional ``dataset.name`` from a TOML experiment config."""
+    with config_path.open("rb") as stream:
+        raw: object = tomllib.load(stream)
+    if isinstance(raw, dict):
+        dataset = raw.get("dataset")
+        if isinstance(dataset, dict) and isinstance(dataset.get("name"), str):
+            name = str(dataset["name"]).strip()
+            return name or None
+    return None
+
+
 def _prepare_spacenet2(args: argparse.Namespace) -> int:
     """Run SpaceNet preparation and report the resulting snapshot.
 
@@ -144,29 +163,95 @@ def _prepare_spacenet2(args: argparse.Namespace) -> int:
     """
     try:
         block_size_m = args.block_size_m
+        config_aois: list[str] | None = None
+        config_raw_source: RawDataSource | None = None
+        config_dataset_name: str | None = None
         if args.config is not None:
             from canopy.training.config import load_experiment_config
 
             config = load_experiment_config(args.config)
             if block_size_m is None:
                 block_size_m = config["dataset"].get("block_size_m")
+            if "aois" in config["dataset"]:
+                config_aois = list(config["dataset"]["aois"])
+            if "raw_source" in config["dataset"]:
+                config_raw_source = RawDataSource(config["dataset"]["raw_source"])
+            config_dataset_name = _read_config_dataset_name(args.config)
         if block_size_m is None:
             block_size_m = DEFAULT_BLOCK_SIZE_M
-        manifest = prepare_spacenet2(
-            images_dir=args.images_dir,
-            labels_dir=args.labels_dir,
-            output_dir=args.output_dir,
-            aoi=args.aoi,
-            image_product=args.image_product,
-            source_split=args.source_split,
-            block_size_m=float(block_size_m),
-            validation_fraction=args.validation_fraction,
-            test_fraction=args.test_fraction,
-            seed=args.seed,
-            gallery_count=args.gallery_count,
-            max_tiles=args.max_tiles,
-            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
-        )
+
+        output_dir: Path | None = args.output_dir
+        if output_dir is None:
+            if config_dataset_name is None:
+                raise SpaceNetPreparationError(
+                    "--output-dir is required unless --config defines dataset.name"
+                )
+            output_dir = DEFAULT_PREPARED_DIR / config_dataset_name
+
+        raw_aoi_arg = getattr(args, "aoi", None)
+        if isinstance(raw_aoi_arg, str):
+            cli_aois: list[str] = [raw_aoi_arg]
+        elif isinstance(raw_aoi_arg, list):
+            cli_aois = [str(item) for item in raw_aoi_arg]
+        else:
+            cli_aois = []
+        selected_aois = cli_aois or config_aois or []
+        if not selected_aois:
+            raise SpaceNetPreparationError(
+                "At least one --aoi is required unless --config defines dataset.aois"
+            )
+
+        images_dir: Path | None = getattr(args, "images_dir", None)
+        labels_dir: Path | None = getattr(args, "labels_dir", None)
+        if (images_dir is None) != (labels_dir is None):
+            raise SpaceNetPreparationError(
+                "Specify both --images-dir and --labels-dir together, or omit both to use --raw-dir"
+            )
+
+        allow_heavy_local = bool(getattr(args, "allow_heavy_local", False))
+        if images_dir is not None and labels_dir is not None:
+            if len(selected_aois) > 1:
+                raise SpaceNetPreparationError(
+                    "Multiple --aoi values require --raw-dir instead of --images-dir/--labels-dir"
+                )
+            manifest = prepare_spacenet2(
+                images_dir=images_dir,
+                labels_dir=labels_dir,
+                output_dir=output_dir,
+                aoi=selected_aois[0],
+                image_product=args.image_product,
+                source_split=args.source_split,
+                block_size_m=float(block_size_m),
+                validation_fraction=args.validation_fraction,
+                test_fraction=args.test_fraction,
+                seed=args.seed,
+                gallery_count=args.gallery_count,
+                max_tiles=args.max_tiles,
+                allow_heavy_local=allow_heavy_local,
+            )
+        else:
+            raw_dir: Path = getattr(args, "raw_dir", DEFAULT_RAW_DIR)
+            raw_source_arg = getattr(args, "raw_source", None)
+            raw_source = (
+                RawDataSource(raw_source_arg)
+                if raw_source_arg is not None
+                else (config_raw_source or RawDataSource.SPACENET_S3)
+            )
+            manifest = prepare_spacenet2_from_raw(
+                raw_dir=raw_dir,
+                output_dir=output_dir,
+                aois=selected_aois,
+                raw_source=raw_source,
+                image_product=args.image_product,
+                source_split=args.source_split,
+                block_size_m=float(block_size_m),
+                validation_fraction=args.validation_fraction,
+                test_fraction=args.test_fraction,
+                seed=args.seed,
+                gallery_count=args.gallery_count,
+                max_tiles=args.max_tiles,
+                allow_heavy_local=allow_heavy_local,
+            )
     except (
         OSError,
         ResourceGuardError,
@@ -183,16 +268,14 @@ def _prepare_spacenet2(args: argparse.Namespace) -> int:
     }
     print(f"Prepared {len(manifest['samples'])} tiles for {manifest['aoi']}")
     print(f"Snapshot: {manifest['snapshot_id']}")
-    print(f"Output: {args.output_dir}")
+    print(f"Output: {output_dir}")
     print("Splits: " + ", ".join(f"{key}={value}" for key, value in counts.items()))
-    print(f"Split map: {args.output_dir / manifest['visualisations']['split_map']}")
+    print(f"Split map: {output_dir / manifest['visualisations']['split_map']}")
     print(
         "Satellite split map: "
-        f"{args.output_dir / manifest['visualisations']['split_map_satellite']}"
+        f"{output_dir / manifest['visualisations']['split_map_satellite']}"
     )
-    print(
-        f"Label gallery: {args.output_dir / manifest['visualisations']['label_gallery']}"
-    )
+    print(f"Label gallery: {output_dir / manifest['visualisations']['label_gallery']}")
     return 0
 
 
@@ -208,15 +291,42 @@ def build_parser() -> argparse.ArgumentParser:
         "prepare-spacenet2",
         help="build a versioned RGB imagery and footprint-mask snapshot",
     )
-    prepare.add_argument("--images-dir", type=Path, required=True)
-    prepare.add_argument("--labels-dir", type=Path, required=True)
-    prepare.add_argument("--output-dir", type=Path, required=True)
+    prepare.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=DEFAULT_RAW_DIR,
+        help="root directory containing raw SpaceNet 2 AOI folders (default: data/raw)",
+    )
+    prepare.add_argument(
+        "--raw-source",
+        choices=tuple(member.value for member in RawDataSource),
+        help="raw source layout ('spacenet-s3' or 'smoke-fixture'); defaults to config or spacenet-s3",
+    )
+    prepare.add_argument(
+        "--images-dir",
+        type=Path,
+        help="explicit RGB imagery directory (single-AOI override for --raw-dir)",
+    )
+    prepare.add_argument(
+        "--labels-dir",
+        type=Path,
+        help="explicit building GeoJSON directory (single-AOI override for --raw-dir)",
+    )
+    prepare.add_argument(
+        "--output-dir",
+        type=Path,
+        help="snapshot output directory (defaults to data/prepared/<dataset.name> when --config defines dataset.name)",
+    )
     prepare.add_argument(
         "--config",
         type=Path,
-        help="experiment TOML; reads dataset.block_size_m unless explicitly overridden",
+        help="experiment TOML; reads dataset.aois, dataset.name, dataset.raw_source, and dataset.block_size_m",
     )
-    prepare.add_argument("--aoi", required=True, help="e.g. AOI_3_Paris")
+    prepare.add_argument(
+        "--aoi",
+        action="append",
+        help="SpaceNet 2 AOI to include (repeatable, e.g. --aoi AOI_3_Paris --aoi AOI_2_Vegas)",
+    )
     prepare.add_argument("--image-product", default=DEFAULT_IMAGE_PRODUCT)
     prepare.add_argument(
         "--source-split", default=DEFAULT_SOURCE_SPLIT, choices=("train", "test")
@@ -253,7 +363,7 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--manifest", type=Path, required=True)
     train.add_argument("--config", type=Path, required=True)
     train.add_argument("--device", required=True, choices=("cpu", "mps", "cuda"))
-    train.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    train.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR)
     train.add_argument("--resume-checkpoint", type=Path)
     train.add_argument(
         OVERRIDE_FLAG,

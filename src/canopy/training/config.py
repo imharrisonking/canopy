@@ -7,6 +7,12 @@ import tomllib
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
+from canopy.data.spacenet_tiles import (
+    RawDataSource,
+    SpaceNetPreparationError,
+    parse_spacenet_aoi,
+)
+
 
 class ExperimentSettings(TypedDict):
     """Run name and random seed."""
@@ -30,6 +36,8 @@ class DatasetSettings(TypedDict):
     num_workers: int
     augment: NotRequired[bool]
     block_size_m: NotRequired[float]
+    aois: NotRequired[list[str]]
+    raw_source: NotRequired[str]
 
 
 class TrainingSettings(TypedDict):
@@ -117,6 +125,17 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
     if "block_size_m" in dataset:
         dataset["block_size_m"] = _require_float(
             dataset["block_size_m"], "dataset.block_size_m"
+        )
+    if "aois" in dataset:
+        raw_aois = dataset["aois"]
+        if not isinstance(raw_aois, list) or not all(
+            isinstance(item, str) for item in raw_aois
+        ):
+            raise TypeError("dataset.aois must be a list of SpaceNet AOI strings")
+        dataset["aois"] = list(raw_aois)
+    if "raw_source" in dataset:
+        dataset["raw_source"] = _require_string(
+            dataset["raw_source"], "dataset.raw_source"
         )
 
     training["epochs"] = _require_integer(training.get("epochs"), "training.epochs")
@@ -212,6 +231,21 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("dataset.image_scale must be positive")
     if "block_size_m" in dataset and dataset["block_size_m"] <= 0:
         raise ValueError("dataset.block_size_m must be positive")
+    if "aois" in dataset:
+        aois = dataset["aois"]
+        if not aois:
+            raise ValueError("dataset.aois must contain at least one SpaceNet 2 AOI")
+        for aoi in aois:
+            try:
+                parse_spacenet_aoi(aoi)
+            except SpaceNetPreparationError as error:
+                raise ValueError(str(error)) from error
+    if "raw_source" in dataset:
+        try:
+            RawDataSource(dataset["raw_source"])
+        except ValueError as error:
+            valid = ", ".join(member.value for member in RawDataSource)
+            raise ValueError(f"dataset.raw_source must be one of: {valid}") from error
     if dataset["batch_size"] < 1:
         raise ValueError("dataset.batch_size must be positive")
     if dataset["num_workers"] < 0:

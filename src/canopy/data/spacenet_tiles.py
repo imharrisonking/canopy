@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 from rasterio.crs import CRS
 from rasterio.transform import Affine
+
+SMOKE_FIXTURE_DIR_NAME = "paris-tiny"
+_IMAGE_DIR_CANDIDATES = ("PS-RGB", "RGB-PanSharpen")
+_LABEL_DIR_CANDIDATES = ("geojson_buildings", "geojson/buildings")
 
 _AOI_PATTERN = re.compile(r"AOI[_-](\d+)[_-]([A-Za-z]+)", re.IGNORECASE)
 _IMAGE_PATTERN = re.compile(r"img[_-]?(\d+)", re.IGNORECASE)
@@ -15,6 +20,22 @@ _RGB_PRODUCTS = {
     "ps-rgb": {"ps-rgb", "rgb-pansharpen"},
     "rgb-pansharpen": {"ps-rgb", "rgb-pansharpen"},
 }
+
+
+class SpaceNetAOI(StrEnum):
+    """Official SpaceNet 2 Building Detection v2 Areas of Interest."""
+
+    VEGAS = "AOI_2_Vegas"
+    PARIS = "AOI_3_Paris"
+    SHANGHAI = "AOI_4_Shanghai"
+    KHARTOUM = "AOI_5_Khartoum"
+
+
+class RawDataSource(StrEnum):
+    """Origin used to populate raw SpaceNet 2 files before preparation."""
+
+    SPACENET_S3 = "spacenet-s3"
+    SMOKE_FIXTURE = "smoke-fixture"
 
 
 @dataclass(frozen=True)
@@ -81,6 +102,96 @@ def canonical_aoi(value: str) -> str:
             f"Invalid AOI {value!r}; expected a value such as AOI_3_Paris"
         )
     return f"AOI_{match.group(1)}_{match.group(2).title()}"
+
+
+def parse_spacenet_aoi(value: str | SpaceNetAOI) -> SpaceNetAOI:
+    """Validate and normalize an AOI string into a ``SpaceNetAOI`` enum member.
+
+    Args:
+        value: Official SpaceNet 2 AOI identifier (case-insensitive).
+
+    Returns:
+        Matching ``SpaceNetAOI`` member.
+
+    Raises:
+        SpaceNetPreparationError: If ``value`` is not one of the four official
+            SpaceNet 2 AOIs.
+    """
+    if isinstance(value, SpaceNetAOI):
+        return value
+    normalized = canonical_aoi(value)
+    try:
+        return SpaceNetAOI(normalized)
+    except ValueError as error:
+        valid = ", ".join(member.value for member in SpaceNetAOI)
+        raise SpaceNetPreparationError(
+            f"Unsupported SpaceNet 2 AOI {value!r}; valid AOIs are: {valid}"
+        ) from error
+
+
+def resolve_raw_aoi_directories(
+    raw_dir: Path,
+    aoi: SpaceNetAOI,
+    *,
+    raw_source: RawDataSource = RawDataSource.SPACENET_S3,
+) -> tuple[Path, Path]:
+    """Locate the imagery and GeoJSON directories for one raw AOI, failing fast if absent.
+
+    Looks under ``<raw_dir>/<AOI>/`` for standard SpaceNet 2 AOIs, or
+    ``<raw_dir>/paris-tiny/`` when ``raw_source`` is ``RawDataSource.SMOKE_FIXTURE``.
+
+    Args:
+        raw_dir: Parent directory holding raw SpaceNet 2 AOI folders.
+        aoi: Validated SpaceNet 2 AOI to locate.
+        raw_source: Whether raw files come from SpaceNet S3 or the smoke fixture.
+
+    Returns:
+        A ``(images_dir, labels_dir)`` pair pointing to existing directories.
+
+    Raises:
+        SpaceNetPreparationError: If the AOI folder or its imagery/label
+            subdirectories are missing.
+    """
+    subdir_name = (
+        SMOKE_FIXTURE_DIR_NAME
+        if raw_source is RawDataSource.SMOKE_FIXTURE
+        else aoi.value
+    )
+    aoi_root = raw_dir / subdir_name
+    if not aoi_root.is_dir():
+        raise SpaceNetPreparationError(
+            f"Raw data for {aoi.value} is missing at {aoi_root}. "
+            "Run the manual `download_raw_data_job` in Dagster (or extract/download "
+            f"the raw files into {aoi_root}) before preparing the dataset."
+        )
+    images_dir = next(
+        (
+            aoi_root / name
+            for name in _IMAGE_DIR_CANDIDATES
+            if (aoi_root / name).is_dir()
+        ),
+        None,
+    )
+    labels_dir = next(
+        (
+            aoi_root / name
+            for name in _LABEL_DIR_CANDIDATES
+            if (aoi_root / name).is_dir()
+        ),
+        None,
+    )
+    if images_dir is None or labels_dir is None:
+        missing_parts: list[str] = []
+        if images_dir is None:
+            missing_parts.append("imagery (PS-RGB/ or RGB-PanSharpen/)")
+        if labels_dir is None:
+            missing_parts.append("labels (geojson_buildings/ or geojson/buildings/)")
+        raise SpaceNetPreparationError(
+            f"Raw directory {aoi_root} for {aoi.value} is incomplete; missing "
+            f"{' and '.join(missing_parts)}. Re-run `download_raw_data_job` to "
+            "populate the raw AOI directory."
+        )
+    return images_dir, labels_dir
 
 
 def tile_id_from_name(path: Path) -> str:
