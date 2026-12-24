@@ -15,6 +15,7 @@ from canopy.resources import (
     _detect_free_disk_gib,
     _read_linux_available_ram_gib,
     check_local_evaluation_resources,
+    check_local_inference_resources,
     check_local_preparation_resources,
     check_local_training_resources,
 )
@@ -229,6 +230,45 @@ def test_evaluation_guard_blocks_large_cpu_split_and_allows_cuda_or_override() -
     )
 
 
+def test_inference_guard_allows_single_tile_and_blocks_huge_cpu_raster() -> None:
+    """Allow normal single-tile CPU inference and block huge CPU rasters on low RAM."""
+    check_local_inference_resources(
+        device_type="cpu",
+        width=650,
+        height=650,
+        host=CONSTRAINED_HOST,
+    )
+    check_local_inference_resources(
+        device_type="cuda",
+        width=8192,
+        height=8192,
+        host=CONSTRAINED_HOST,
+    )
+    check_local_inference_resources(
+        device_type="cpu",
+        width=8192,
+        height=8192,
+        host=WORKSTATION_HOST,
+    )
+
+    with pytest.raises(ResourceGuardError, match="available RAM") as exc_info:
+        check_local_inference_resources(
+            device_type="cpu",
+            width=4096,
+            height=4096,
+            host=CONSTRAINED_HOST,
+        )
+    assert OVERRIDE_FLAG in str(exc_info.value)
+
+    check_local_inference_resources(
+        device_type="cpu",
+        width=4096,
+        height=4096,
+        allow_heavy_local=True,
+        host=CONSTRAINED_HOST,
+    )
+
+
 def test_cli_parses_allow_heavy_local_flag_across_subcommands() -> None:
     """Expose --allow-heavy-local on prepare-spacenet2, train, and evaluate."""
     parser = build_parser()
@@ -290,6 +330,20 @@ def test_cli_parses_allow_heavy_local_flag_across_subcommands() -> None:
         ]
     )
     assert eval_override.allow_heavy_local is True
+
+    infer_override = parser.parse_args(
+        [
+            "infer",
+            "--image",
+            "tile.tif",
+            "--artifact",
+            "bundle",
+            "--output-dir",
+            "out",
+            OVERRIDE_FLAG,
+        ]
+    )
+    assert infer_override.allow_heavy_local is True
 
 
 def test_cli_returns_exit_code_2_on_resource_guard_error(

@@ -1,0 +1,139 @@
+# Local tiled GeoTIFF inference
+
+Canopy runs local building-footprint inference on georeferenced RGB GeoTIFFs
+with no cloud credentials or hosted endpoint via `canopy infer` or the Python
+API in `src/canopy/inference/`.
+
+## Install inference dependencies
+
+External consumers who only need inference can install the lightweight
+`inference` extra (PyTorch + `safetensors`, without Modal or notebook tools):
+
+```sh
+uv sync --locked --extra inference
+```
+
+## Model artifact adapters
+
+Inference loads models through the `InferenceArtifactAdapter` protocol in
+`src/canopy/inference/adapters.py`, supporting two local layouts out of the box:
+
+1. **Portable weights-only bundle (`BundleArtifactAdapter`):** A directory
+   containing `model.safetensors` and a versioned `inference-config.json`
+   (`schema_version = 1`, recording architecture, band order, normalization,
+   threshold, default tiling settings, provenance, and `weights_sha256`).
+   Checksum verification runs automatically on load. This contract bridges
+   local inference directly to GitHub Release packaging in
+   [issue #13](https://github.com/imharrisonking/canopy/issues/13).
+2. **Canopy training run directory (`TrainingRunArtifactAdapter`):** A local
+   run folder (`runs/<run-id>/`) containing `best_model.pt` and
+   `resolved-config.json` (plus optional `run.json` and `best_model.json`), or
+   a direct path to `best_model.pt` inside that folder. Optimizer-bearing
+   resume checkpoints (`latest_checkpoint.pt`) are rejected explicitly.
+
+Convert any completed training run into a portable `safetensors` bundle:
+
+```sh
+uv run --locked --extra inference canopy export-bundle \
+  --run-dir runs/<run-id> \
+  --output-dir models/paris-unet-baseline
+```
+
+## Input, tiling, nodata, and CRS conventions
+
+| Concern | Convention |
+| --- | --- |
+| **Band count & order** | Strictly validated against `in_channels` and `band_order` (default 3-band RGB `[1, 2, 3]`). GeoTIFFs without a CRS or with mismatched band counts fail fast. |
+| **Normalization** | Pixel values are cast to `float32`, nodata pixels are zeroed prior to scaling, and observed pixels are divided by `image_scale` (`2047.0` for 11-bit SpaceNet 2 `PS-RGB`). Override explicitly with `--image-scale` when needed; no silent auto-scaling is performed. |
+| **Input resolution** | The Paris baseline was trained on `650 × 650` SpaceNet 2 `PS-RGB` tiles (~0.3 m/px). Inference accepts arbitrary GeoTIFF dimensions via sliding windows; inputs smaller than 16 px are edge-padded and cropped back to exact dimensions. |
+| **Tiling & overlap blending** | Sliding windows of `tile_size × tile_size` (default `650`) with `overlap` pixels (default `64`) anchor the final window to the raster edge. Internal overlap seams use a 2D raised-cosine blend window while outer raster borders keep weight `1.0`, eliminating hard seam discontinuities across window boundaries. |
+| **Threshold** | Foreground probability threshold defaults to the artifact's saved validation threshold (`0.5` for the Paris baseline), overridable via `--threshold`. |
+| **Nodata** | Pixels where `rasterio` `dataset_mask() == 0` are preserved as `255` in `mask.tif` (`0` background, `1` building, `255` nodata) and `NaN` in optional `probabilities.tif`. |
+| **Output CRS & vectors** | `mask.tif` (uint8, DEFLATE) and optional `probabilities.tif` (float32, DEFLATE) stay on the **exact input CRS, affine transform, and grid**. `footprints.geojson` is written in RFC 7946 **`EPSG:4326`** with per-polygon `area_m2` (computed in local UTM / projected metres), `mean_probability`, and `pixel_count`. |
+| **Area noise filtering** | `--min-area-m2` filters small polygons out of `footprints.geojson` while keeping `mask.tif` pixel-exact. |
+
+> **Semantic mask merging caveat:** Because the baseline is a binary foreground
+> segmentation model (`0` vs `1`), adjacent or terraced buildings whose predicted
+> masks touch are polygonized into a single connected footprint. Keep this in
+> mind when counting individual roofs; instance separation via boundary targets
+> is tracked in [issue #7](https://github.com/imharrisonking/canopy/issues/7).
+
+## Reproducible CLI example and observed CPU latency
+
+Using the completed Paris 1 km baseline (`20261211T111516.687867Z-spacenet2-unet-baseline`,
+epoch 28, snapshot `a8145f16dfbe`, 1.96M-parameter U-Net exported to a 7.6 MB
+`safetensors` bundle) on a real `650 × 650` Paris `PS-RGB` tile from the
+committed smoke fixture:
+
+```sh
+# 1. Extract the committed 4-tile Paris fixture
+python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
+
+# 2. Export the synced training run to a portable safetensors bundle
+uv run --locked --extra inference canopy export-bundle \
+  --run-dir runs/20261211T111516.687867Z-spacenet2-unet-baseline \
+  --output-dir models/paris-unet-baseline
+
+# 3. Run local CPU inference (no cloud credentials required)
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/paris-unet-baseline \
+  --output-dir runs/infer-paris-img1648 \
+  --device cpu \
+  --min-area-m2 10 \
+  --save-probabilities
+```
+
+Observed end-to-end CPU latency (including model inference, GeoTIFF writing,
+UTM area calculation, GeoJSON export, and quick-look PNG rendering) on a 2-vCPU
+Linux `x86_64` host (`--device cpu`, 1.96M-parameter U-Net, `650 × 650` GeoTIFF):
+
+| Tile | Windowing | Windows | Retained Polygons (`>= 10 m²`) | Total Area | End-to-End CPU Latency |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `AOI_3_Paris_img300` | `tile_size=650, overlap=64` | 1 | 23 | 6,900.7 m² | **6.84 s** |
+| `AOI_3_Paris_img1648` | `tile_size=650, overlap=64` | 1 | 23 | 5,620.3 m² | **7.60 s** |
+| `AOI_3_Paris_img1648` | `tile_size=320, overlap=64` | 9 | 23 | 5,532.8 m² | **8.30 s** |
+
+![Paris baseline quick-look inference overlay on AOI_3_Paris_img1648](images/paris-baseline-inference-quicklook.jpg)
+
+Quick-look preview from `canopy infer` on `AOI_3_Paris_img1648` (650 × 650,
+`models/paris-unet-baseline` exported from epoch 28 of snapshot `a8145f16dfbe`,
+`threshold=0.5`, `min_area_m2=10`). Detached residential roofs separate cleanly
+while closely spaced terraced buildings in the lower-right block merge into
+connected polygons. Derived from SpaceNet 2 `AOI_3_Paris` imagery, CC BY-SA 4.0
+(Van Etten, Lindenbaum & Bacastow, 2018, `https://arxiv.org/abs/1807.01232`).
+
+Each run writes:
+
+- `mask.tif` — georeferenced uint8 mask (`0` background, `1` building, `255` nodata)
+- `footprints.geojson` — RFC 7946 `EPSG:4326` polygons with `id`, `area_m2`, `mean_probability`, and `pixel_count`
+- `quicklook-overlay.png` — side-by-side RGB and footprint overlay preview
+- `inference-metadata.json` — provenance, settings, CRS metadata, counts, and latency
+- `probabilities.tif` — optional float32 blended probabilities (when `--save-probabilities` is passed)
+
+## Python API
+
+```python
+from pathlib import Path
+from canopy.inference.predictor import FootprintPredictor
+
+predictor = FootprintPredictor.from_artifact(
+    Path("models/paris-unet-baseline"),
+    device="cpu",
+)
+result = predictor.predict_geotiff(
+    Path(
+        "data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif"
+    ),
+    Path("runs/infer-paris-img1648"),
+    min_area_m2=10.0,
+)
+print(result.feature_count, result.total_building_area_m2, result.footprints_path)
+```
+
+## Inspecting outputs in QGIS
+
+1. Open QGIS and drag in the source RGB GeoTIFF (`SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif`).
+2. Add `mask.tif` above it; set **Transparency → Additional no data value** to `255` and style value `1` as semi-transparent green (and `0` as transparent) to verify pixel-grid alignment against roof edges.
+3. Add `footprints.geojson` on top (QGIS reprojects `EPSG:4326` on the fly if your project uses UTM); style with a transparent fill and bright yellow outline (`0.4 mm`).
+4. Open the attribute table of `footprints.geojson` to sort or filter polygons by `area_m2` and `mean_probability`, and inspect dense blocks where touching predictions merge adjacent buildings.

@@ -17,6 +17,7 @@ SMOKE_MAX_TRAINING_TILES = 16
 SMOKE_MAX_TRAINING_EPOCHS = 2
 SMOKE_MAX_TRAINING_BASE_CHANNELS = 8
 SMOKE_MAX_EVALUATION_TILES = 16
+SMOKE_MAX_INFERENCE_PIXELS = 4_000_000
 
 MIN_PREPARATION_RAM_GIB = 4.0
 MIN_PREPARATION_DISK_GIB = 4.0
@@ -27,6 +28,7 @@ MIN_DOWNLOAD_DISK_GIB = 2.0
 MIN_CPU_TRAINING_RAM_GIB = 8.0
 MIN_CPU_TRAINING_CORES = 4
 MIN_CPU_EVALUATION_RAM_GIB = 4.0
+MIN_CPU_INFERENCE_RAM_GIB = 4.0
 
 OVERRIDE_FLAG = "--allow-heavy-local"
 
@@ -309,6 +311,59 @@ def check_local_evaluation_resources(
                 guidance=(
                     "Run evaluation on Modal (compute.backend = 'modal' or "
                     "`modal run src/workflows/backends/modal.py --action evaluate`), "
+                    f"or pass {OVERRIDE_FLAG} to override."
+                ),
+            )
+        )
+
+
+def check_local_inference_resources(
+    *,
+    device_type: str,
+    width: int,
+    height: int,
+    allow_heavy_local: bool = False,
+    host: HostResources | None = None,
+) -> None:
+    """Block very large local CPU raster inference on memory-constrained hosts.
+
+    Accelerator runs (``cuda`` and ``mps``) and single-tile / small-mosaic CPU
+    rasters (up to ``SMOKE_MAX_INFERENCE_PIXELS``) are always permitted.
+
+    Args:
+        device_type: Resolved PyTorch device type (for example ``cpu`` or ``cuda``).
+        width: Input raster width in pixels.
+        height: Input raster height in pixels.
+        allow_heavy_local: When ``True``, bypass the guard explicitly.
+        host: Optional pre-inspected host resources (primarily for testing).
+
+    Raises:
+        ResourceGuardError: If a large CPU inference exceeds host RAM limits.
+    """
+    if allow_heavy_local or device_type != "cpu":
+        return
+    pixel_count = width * height
+    if pixel_count <= SMOKE_MAX_INFERENCE_PIXELS:
+        return
+
+    measured = host if host is not None else detect_host_resources()
+    if (
+        measured.available_ram_gib is not None
+        and measured.available_ram_gib < MIN_CPU_INFERENCE_RAM_GIB
+    ):
+        raise ResourceGuardError(
+            _format_guard_error(
+                operation="local CPU inference",
+                workload=f"{width}x{height} raster ({pixel_count:,} pixels)",
+                reasons=[
+                    (
+                        f"available RAM is {measured.available_ram_gib:.2f} GiB "
+                        f"(minimum {MIN_CPU_INFERENCE_RAM_GIB:.1f} GiB for "
+                        f">{SMOKE_MAX_INFERENCE_PIXELS:,} pixels on CPU)"
+                    )
+                ],
+                guidance=(
+                    "Use a smaller GeoTIFF crop, run on a machine with more RAM/GPU, "
                     f"or pass {OVERRIDE_FLAG} to override."
                 ),
             )

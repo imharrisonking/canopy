@@ -26,7 +26,7 @@ def resolve_snapshot_crs(source: TileSource) -> tuple[CRS, CRS]:
         source_crs = image.crs
         if source_crs is None:
             raise SpaceNetPreparationError(f"{source.image_path} has no CRS")
-        return source_crs, _derive_metric_crs(source_crs, image.bounds)
+        return source_crs, derive_metric_crs(source_crs, image.bounds)
 
 
 def inspect_tiles_for_split(
@@ -203,10 +203,10 @@ def assign_spatial_splits(
     return assignment
 
 
-def _derive_metric_crs(
+def derive_metric_crs(
     source_crs: CRS, bounds: tuple[float, float, float, float]
 ) -> CRS:
-    """Return a suitable projected CRS for metre-based spatial grouping.
+    """Return a suitable projected CRS for metre-based spatial operations.
 
     Keep an already projected metre CRS; otherwise derive the local UTM zone
     from the center of the source bounds.
@@ -240,6 +240,9 @@ def _derive_metric_crs(
     zone = min(60, max(1, math.floor((longitude + 180) / 6) + 1))
     epsg = (32600 if latitude >= 0 else 32700) + zone
     return CRS.from_epsg(epsg)
+
+
+_derive_metric_crs = derive_metric_crs
 
 
 def select_tile_subset(

@@ -20,6 +20,7 @@ Create linked worktrees under the root checkout's ignored `.worktrees/` director
 - **Preparation (`prepare_spacenet2`):** `<= 32` tiles only check that free disk covers `2.5 × source size`; larger local preparations also require `>= 4 GiB` available RAM and `>= 4 GiB` free disk.
 - **CPU training (`train_model` on `cpu`):** smoke runs (`<= 16` tiles, `<= 2` epochs, `base_channels <= 8`) and all CUDA/MPS runs are exempt; larger CPU runs require `>= 8 GiB` available RAM and `>= 4` CPUs.
 - **CPU evaluation (`evaluate_checkpoint` on `cpu`):** smoke splits (`<= 16` tiles) and CUDA/MPS runs are exempt; larger CPU evaluations require `>= 4 GiB` available RAM.
+- **CPU inference (`predict_raster_windows` on `cpu`):** rasters up to `4,000,000` pixels (for example `650 × 650` SpaceNet tiles or small mosaics) and CUDA/MPS runs are exempt; larger CPU rasters require `>= 4 GiB` available RAM.
 - **Override:** pass `--allow-heavy-local` on the `canopy` or `canopy-workflow` CLI, or `allow_heavy_local=True` in Python calls. There is intentionally no ambient environment-variable bypass.
 
 ## Keep the map useful
