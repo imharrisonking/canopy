@@ -7,7 +7,8 @@ API in `src/canopy/inference/`.
 ## Install inference dependencies
 
 External consumers who only need inference can install the lightweight
-`inference` extra (PyTorch + `safetensors`, without Modal or notebook tools):
+`inference` extra (PyTorch, `torchvision`, `transformers`, and `safetensors`,
+without Modal or notebook tools):
 
 ```sh
 uv sync --locked --extra inference
@@ -20,10 +21,12 @@ Inference loads models through the `InferenceArtifactAdapter` protocol in
 
 1. **Portable weights-only bundle (`BundleArtifactAdapter`):** A directory
    containing `model.safetensors` and a versioned `inference-config.json`
-   (`schema_version = 1`, recording architecture, band order, normalization,
+   (`schema_version = 1`, recording architecture—`unet`, `resnet_unet`, or
+   `segformer`—backbone/normalization settings, band order, `image_scale`,
    threshold, default tiling settings, provenance, and `weights_sha256`).
-   Checksum verification runs automatically on load. This contract bridges
-   local inference directly to GitHub Release packaging in
+   Checksum verification runs automatically on load, and pretrained backbones
+   are instantiated offline (`load_pretrained=False`) with zero network calls.
+   This contract bridges local inference directly to GitHub Release packaging in
    [issue #13](https://github.com/imharrisonking/canopy/issues/13).
 2. **Canopy training run directory (`TrainingRunArtifactAdapter`):** A local
    run folder (`runs/<run-id>/`) containing `best_model.pt` and

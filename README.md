@@ -76,7 +76,7 @@ Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite
 
 ## Train and evaluate the SpaceNet 2 baseline
 
-See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, prediction previews, and how to interpret the baseline results.
+See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled SpaceNet 2 Paris comparison across Plain U-Net (`0.4967` test IoU), pretrained ResNet-34 U-Net (`0.6918`), and SegFormer-B0 (`0.6913`).
 
 Install the optional training dependency once:
 
@@ -107,7 +107,7 @@ uv run --extra training canopy evaluate \
   --split validation
 ```
 
-Evaluation writes micro-aggregated foreground IoU, precision, recall and Dice over all observed pixels in the split, plus a prediction gallery with tile IDs and error overlays (default: a deterministic seeded mix of up to 12 foreground tiles and 4 empty controls). Pass `--gallery-count` or `--gallery-seed` to adjust the gallery without changing full-split metrics. Use validation to select the model and threshold; evaluate `--split test` only once after selection is frozen.
+Evaluation writes micro-aggregated foreground IoU, precision, recall and Dice over all observed pixels in the split, plus a prediction gallery with tile IDs and error overlays (default: a deterministic seeded mix of up to 12 foreground tiles and 4 empty controls). Pass `--tune-threshold` on `--split validation` to sweep thresholds (`0.10`–`0.90`) in a single pass and write `threshold-sweep.json`, or `--threshold <value>` to evaluate at a frozen validation-selected threshold. Pass `--gallery-count` or `--gallery-seed` to adjust the gallery without changing full-split metrics. Use `canopy compare` (or `modal run -m workflows.backends.modal --action compare`) to evaluate multiple checkpoints on identical held-out tile IDs with comparable latency/memory benchmarks and side-by-side disagreement grids. Use validation to select the model and threshold; evaluate `--split test` only once after selection is frozen.
 
 Open `prediction-gallery-preview-01.jpg` first. Each 4800 × 4800 JPEG shows up to four tiles in four columns; the default 16-tile gallery has four pages. No combined prediction PNG is generated.
 
@@ -221,7 +221,7 @@ uv run --extra workflows modal volume get canopy-spacenet \
 
 ## Local tiled GeoTIFF inference
 
-Install the lightweight optional `inference` extra (`torch` + `safetensors`, no Modal or workflow deps):
+Install the lightweight optional `inference` extra (`torch`, `torchvision`, `transformers`, and `safetensors`, no Modal or workflow deps):
 
 ```sh
 uv sync --locked --extra inference

@@ -93,8 +93,10 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 | 256-tile pilot (historical 5 km / 0 m guard) | `2cf7966334c7` | 143 / 93 / 20 | 10 (5) | 0.3467 | 0.5149 | 0.4628 / 0.5802 | — |
 | Full AOI (historical 5 km / 0 m guard) | `ecc2e3ef4454` | 614 / 398 / 84 | 30 (24) | 0.4518 | 0.6224 | 0.4900 / 0.8531 | — |
 | **Full AOI baseline (1 km stratified)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (28)** | **0.5099** | **0.6754** | **0.5740 / 0.8201** | **0.4744** |
-| Full AOI `opt-eager` (2 workers + BF16 + NHWC, 9.2 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.5336 | 0.6959 | 0.6057 / 0.8176 | — |
+| Full AOI `opt-eager` (2 workers + BF16 + NHWC, 9.2 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.5336 (0.5458 @ 0.65) | 0.6959 | 0.6057 / 0.8176 | 0.4967 (@ 0.65) |
 | Full AOI `opt-combined` (+ `torch.compile`, 11.5 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (22) | 0.4982 | 0.6650 | 0.5863 / 0.7683 | — |
+| **Full AOI `resnet34-unet` (pretrained, 10.9 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.6808 (@ 0.75)** | **0.8101** | **0.7830 / 0.8391** | **0.6918 (@ 0.75)** |
+| **Full AOI `segformer-b0` (pretrained, 8.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (23)** | **0.6793 (@ 0.85)** | **0.8090** | **0.7740 / 0.8474** | **0.6913 (@ 0.85)** |
 
 Key details for the frozen full-AOI 1 km baseline (`modal-paris-full-1km-baseline/20261211T111516.687867Z-spacenet2-unet-baseline`, commit `e97b1e4`):
 

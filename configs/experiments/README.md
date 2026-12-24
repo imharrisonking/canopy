@@ -7,7 +7,9 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | File | Purpose | Block size | Epochs |
 | --- | --- | ---: | ---: |
 | [`spacenet2-unet-baseline.toml`](spacenet2-unet-baseline.toml) | Full-AOI single-GPU U-Net baseline (`base_channels = 16`, eager FP32, `num_workers = 0`) | 1000 m | 30 |
-| [`spacenet2-unet-opt-eager.toml`](spacenet2-unet-opt-eager.toml) | Recommended optimised single-GPU config (`num_workers = 2`, persistent/prefetch, BF16, `channels_last`, 2.84× throughput) | 1000 m | 30 |
+| [`spacenet2-unet-opt-eager.toml`](spacenet2-unet-opt-eager.toml) | Recommended optimised single-GPU U-Net config (`num_workers = 2`, persistent/prefetch, BF16, `channels_last`, 2.84× throughput) | 1000 m | 30 |
+| [`spacenet2-resnet34-unet.toml`](spacenet2-resnet34-unet.toml) | Pretrained `torchvision` ResNet-34 U-Net (`batch_size = 4`, `lr = 3e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC) | 1000 m | 30 |
+| [`spacenet2-segformer-b0.toml`](spacenet2-segformer-b0.toml) | Pretrained `nvidia/mit-b0` SegFormer (`batch_size = 4`, `lr = 2e-4`, cosine schedule with 2-ep warmup, BF16) | 1000 m | 30 |
 | [`spacenet2-unet-opt-dataloader.toml`](spacenet2-unet-opt-dataloader.toml) | Isolated DataLoader tuning ablation (`num_workers = 2`, `persistent_workers`, `prefetch_factor = 2`) | 1000 m | 30 |
 | [`spacenet2-unet-opt-bf16.toml`](spacenet2-unet-opt-bf16.toml) | Isolated BF16 mixed-precision ablation (`precision = "bf16"`) | 1000 m | 30 |
 | [`spacenet2-unet-opt-channels-last.toml`](spacenet2-unet-opt-channels-last.toml) | Isolated NHWC layout ablation (`channels_last = true`) | 1000 m | 30 |
@@ -15,7 +17,9 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | [`spacenet2-unet-opt-combined.toml`](spacenet2-unet-opt-combined.toml) | Full combined ablation including `torch.compile` (slower than `opt-eager` due to upsample backward regression) | 1000 m | 30 |
 | [`spacenet2-unet-pilot-256.toml`](spacenet2-unet-pilot-256.toml) | 256-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 10 |
 | [`spacenet2-unet-pilot-128.toml`](spacenet2-unet-pilot-128.toml) | 128-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 5 |
-| [`spacenet2-unet-smoke.toml`](spacenet2-unet-smoke.toml) | Four-tile offline CPU/CI smoke check (`base_channels = 4`) | 5000 m | 1 |
+| [`spacenet2-unet-smoke.toml`](spacenet2-unet-smoke.toml) | Four-tile offline CPU/CI U-Net smoke check (`base_channels = 4`) | 5000 m | 1 |
+| [`spacenet2-resnet18-unet-smoke.toml`](spacenet2-resnet18-unet-smoke.toml) | Four-tile offline CPU/CI ResNet-18 U-Net smoke check (`pretrained = false`) | 5000 m | 1 |
+| [`spacenet2-segformer-smoke.toml`](spacenet2-segformer-smoke.toml) | Four-tile offline CPU/CI SegFormer smoke check (`backbone = "tiny"`, `pretrained = false`) | 5000 m | 1 |
 | [`unet-smoke.toml`](unet-smoke.toml) | Four-tile Modal GPU pipeline smoke check (`base_channels = 4`) | 5000 m | 1 |
 
 ## Creating a new experiment TOML
@@ -42,8 +46,11 @@ name = "spacenet2-unet-baseline"   # non-empty string; included in run folder na
 seed = 42                          # integer >= 0
 
 [model]
-architecture = "unet"              # currently only "unet"
-base_channels = 16                 # integer >= 1 (width of first U-Net stage)
+architecture = "unet"              # "unet", "resnet_unet", or "segformer"
+base_channels = 16                 # required positive int for "unet"
+# backbone = "resnet34"            # for "resnet_unet" ("resnet18", "resnet34") or "segformer" ("nvidia/mit-b0", "nvidia/mit-b1", "tiny")
+# pretrained = true                # optional bool for "resnet_unet" / "segformer" (always false during eval/inference)
+# input_normalization = "none"     # "none" (default for unet) or "imagenet" (default for resnet_unet / segformer)
 
 [dataset]
 name = "paris-full-1km"            # optional logical snapshot name shared across experiments
@@ -64,6 +71,8 @@ optimizer = "adamw"                # currently only "adamw"
 loss = "weighted_bce_with_logits"  # currently only "weighted_bce_with_logits"
 learning_rate = 0.001              # float > 0
 weight_decay = 0.0001              # optional float >= 0
+# lr_scheduler = "none"            # optional: "none" (default) or "cosine"
+# warmup_epochs = 0                # optional int >= 0 and < epochs; linear warmup before cosine decay
 positive_weight = 10.0             # float > 0; foreground class weight in BCE loss
 threshold = 0.5                    # float in [0, 1]; probability threshold for foreground mask
 checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpoint.pt writes
