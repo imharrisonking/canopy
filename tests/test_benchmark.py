@@ -242,6 +242,7 @@ def test_optimization_experiment_configs_load_and_validate() -> None:
         "spacenet2-unet-opt-bf16.toml",
         "spacenet2-unet-opt-channels-last.toml",
         "spacenet2-unet-opt-compile.toml",
+        "spacenet2-unet-opt-eager.toml",
         "spacenet2-unet-opt-combined.toml",
     ]
     for name in names:
