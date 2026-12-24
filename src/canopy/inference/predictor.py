@@ -28,6 +28,7 @@ from canopy.inference.config import (
     MASK_NODATA_VALUE,
     OUTPUT_GEOJSON_CRS,
     ArtifactProvenance,
+    InferenceError,
     validate_inference_settings,
 )
 from canopy.inference.tiling import predict_raster_windows
@@ -173,6 +174,22 @@ class FootprintPredictor:
 
         resolved_image = image_path.resolve(strict=True)
         resolved_out = output_dir.resolve()
+        mask_path = resolved_out / MASK_FILENAME
+        probabilities_candidate = resolved_out / PROBABILITIES_FILENAME
+        footprints_path = resolved_out / FOOTPRINTS_FILENAME
+        overlay_path_target = resolved_out / QUICKLOOK_FILENAME
+        metadata_path = resolved_out / METADATA_FILENAME
+        if resolved_image in {
+            mask_path,
+            probabilities_candidate,
+            footprints_path,
+            overlay_path_target,
+            metadata_path,
+        }:
+            raise InferenceError(
+                f"Output directory {resolved_out} would overwrite or remove "
+                f"the input image {resolved_image}; choose a separate --output-dir"
+            )
         resolved_out.mkdir(parents=True, exist_ok=True)
 
         prediction = predict_raster_windows(
@@ -183,7 +200,6 @@ class FootprintPredictor:
             allow_heavy_local=allow_heavy_local,
         )
 
-        mask_path = resolved_out / MASK_FILENAME
         _write_geotiff(
             prediction.mask,
             mask_path,
@@ -192,7 +208,6 @@ class FootprintPredictor:
             nodata=MASK_NODATA_VALUE,
         )
 
-        probabilities_candidate = resolved_out / PROBABILITIES_FILENAME
         probabilities_path: Path | None = None
         if save_probabilities:
             probabilities_path = probabilities_candidate
@@ -203,7 +218,10 @@ class FootprintPredictor:
                 transform=prediction.transform,
                 nodata=float("nan"),
             )
-        elif probabilities_candidate.exists():
+        elif (
+            probabilities_candidate.exists()
+            and probabilities_candidate != resolved_image
+        ):
             probabilities_candidate.unlink()
 
         vectorized = polygonize_mask(
@@ -213,14 +231,13 @@ class FootprintPredictor:
             source_crs=prediction.crs,
             min_area_m2=settings.min_area_m2,
         )
-        footprints_path = resolved_out / FOOTPRINTS_FILENAME
         _write_json_atomic(vectorized.feature_collection, footprints_path)
 
         overlay_path = render_inference_quicklook(
             resolved_image,
             prediction.mask,
             band_order=settings.band_order,
-            output_path=resolved_out / QUICKLOOK_FILENAME,
+            output_path=overlay_path_target,
             feature_count=vectorized.feature_count,
         )
 
@@ -230,7 +247,6 @@ class FootprintPredictor:
         )
         observed_pixel_count = int(np.count_nonzero(prediction.observed))
 
-        metadata_path = resolved_out / METADATA_FILENAME
         metadata_payload: dict[str, object] = {
             "image_path": str(resolved_image),
             "image_dimensions": [prediction.height, prediction.width],

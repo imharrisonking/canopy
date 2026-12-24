@@ -612,3 +612,18 @@ def test_web_mercator_area_uses_local_utm_and_rerun_clears_stale_probabilities(
     )
     assert second.probabilities_path is None
     assert not (out_dir / "probabilities.tif").exists()
+
+    # Refusing to overwrite/delete an input image sharing an output filename protects source data.
+    colliding_input = tmp_path / "collide" / "probabilities.tif"
+    colliding_input.parent.mkdir()
+    colliding_input.write_bytes(image_path.read_bytes())
+    with pytest.raises(InferenceError, match="separate --output-dir"):
+        predict_geotiff(
+            colliding_input,
+            marker,
+            colliding_input.parent,
+            device="cpu",
+            save_probabilities=False,
+            adapters=(adapter,),
+        )
+    assert colliding_input.is_file()
