@@ -206,9 +206,12 @@ uv run --locked --extra workflows canopy-workflow sync runs/<run-id>
 uv run --locked --extra workflows canopy-workflow evaluate-test spacenet2-unet-pilot-128 \
   --run runs/<run-id>/<timestamp>-spacenet2-unet-pilot-128
 
-# 8. Export a portable weights-only safetensors bundle and run local CPU GeoTIFF inference
+# 8. Extract the committed 4-tile Paris fixture locally, export the synced run to a
+#    portable safetensors bundle, and run local CPU GeoTIFF inference
+python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
+
 uv run --locked --extra inference canopy export-bundle \
-  --run-dir runs/<timestamp>-spacenet2-unet-pilot-128 \
+  --run-dir runs/<run-id>/<timestamp>-spacenet2-unet-pilot-128 \
   --output-dir models/paris-unet
 
 uv run --locked --extra inference canopy infer \

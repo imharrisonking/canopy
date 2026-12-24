@@ -69,9 +69,9 @@ committed smoke fixture:
 # 1. Extract the committed 4-tile Paris fixture
 python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
 
-# 2. Export the synced training run to a portable safetensors bundle
+# 2. Export the synced training run (from `canopy-workflow sync runs/modal-paris-full-1km-baseline`)
 uv run --locked --extra inference canopy export-bundle \
-  --run-dir runs/20261211T111516.687867Z-spacenet2-unet-baseline \
+  --run-dir runs/modal-paris-full-1km-baseline/20261211T111516.687867Z-spacenet2-unet-baseline \
   --output-dir models/paris-unet-baseline
 
 # 3. Run local CPU inference (no cloud credentials required)
