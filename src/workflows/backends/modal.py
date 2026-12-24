@@ -33,8 +33,15 @@ from canopy.data.spacenet_tiles import (
     parse_spacenet_aoi,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+)
 from workflows.backends.protocol import (
     BackendType,
+    BenchmarkResult,
     DetachedPipelineResult,
     DeviceType,
     EvaluationResult,
@@ -44,6 +51,7 @@ from workflows.backends.protocol import (
     RawDataResult,
     StagedDataset,
     TrainingResult,
+    read_benchmark_result,
     read_evaluation_result,
     read_prepared_snapshot,
     read_training_result,
@@ -71,6 +79,7 @@ DATA_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
 DATA_PREPARE_TIMEOUT_SECONDS = 30 * 60
 PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
 PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
+BENCHMARK_TIMEOUT_SECONDS = 25 * 60
 PIPELINE_TIMEOUT_SECONDS = (
     DATA_PREPARE_TIMEOUT_SECONDS
     + PILOT_TRAIN_TIMEOUT_SECONDS
@@ -544,6 +553,89 @@ def evaluate_remote(
 
 
 @app.function(
+    image=IMAGE,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
+    timeout=BENCHMARK_TIMEOUT_SECONDS,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def benchmark_remote(
+    manifest_relative_path: str,
+    config_name: str,
+    run_id: str,
+    source_revision: str,
+    *,
+    warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+    measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+    measure_tiles: int | None = None,
+    repeats: int = DEFAULT_BENCHMARK_REPEATS,
+    phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+    enable_profiler: bool = True,
+) -> str:
+    """Profile and benchmark Canopy training on the Modal GPU worker.
+
+    Args:
+        manifest_relative_path: Prepared snapshot manifest path on the volume.
+        config_name: Experiment TOML basename baked into the Modal image.
+        run_id: Stable local invocation ID under ``benchmarks/<run_id>/``.
+        source_revision: Clean local Git commit included in benchmark metadata.
+        warmup_steps: Number of unmeasured warm-up steps before timing.
+        measure_steps: Steps per steady-state repeat when ``measure_tiles`` is
+            not specified.
+        measure_tiles: Optional target tile count per repeat.
+        repeats: Number of steady-state timing repeats.
+        phase_steps: Number of synchronized phase-breakdown steps.
+        enable_profiler: Whether to capture ``torch.profiler`` summary/trace.
+
+    Returns:
+        Benchmark directory path relative to the mounted Modal Volume.
+    """
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    logger.info(
+        "Modal benchmark request received: run_id=%s manifest=%s config=%s "
+        "source_revision=%s repeats=%d",
+        run_id,
+        manifest_relative_path,
+        config_name,
+        source_revision[:12],
+        repeats,
+    )
+    from canopy.training.benchmark import benchmark_training
+
+    run_id = _validate_run_id(run_id)
+    manifest_path = _relative_volume_path(manifest_relative_path)
+    config_path = _config_path(config_name)
+    benchmark_root = VOLUME_ROOT / "benchmarks" / run_id
+    benchmark_root.mkdir(parents=True, exist_ok=True)
+
+    os.environ["CANOPY_GIT_REVISION"] = source_revision
+    os.environ["CANOPY_CLOUD_PROVIDER"] = "modal"
+    os.environ["CANOPY_CLOUD_COMPUTE"] = (
+        f"gpu={MODAL_GPU}; cpu={MODAL_CPU_CORES} physical cores; "
+        f"memory={MODAL_MEMORY_MIB} MiB; region=Modal default"
+    )
+
+    benchmark_dir = benchmark_training(
+        manifest_path,
+        config_path,
+        device_name=DeviceType.CUDA,
+        output_dir=benchmark_root,
+        warmup_steps=warmup_steps,
+        measure_steps=measure_steps,
+        measure_tiles=measure_tiles,
+        repeats=repeats,
+        phase_steps=phase_steps,
+        enable_profiler=enable_profiler,
+    )
+    VOLUME.commit()
+    return _volume_relative_path(benchmark_dir, VOLUME_ROOT)
+
+
+@app.function(
     image=CPU_IMAGE,
     cpu=1,
     memory=2048,
@@ -648,6 +740,12 @@ def main(
     max_tiles: int = 0,
     reuse_existing: bool = True,
     max_concurrency: int = DEFAULT_DOWNLOAD_CONCURRENCY,
+    warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+    measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+    measure_tiles: int = 0,
+    repeats: int = DEFAULT_BENCHMARK_REPEATS,
+    phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+    enable_profiler: bool = True,
 ) -> None:
     """Dispatch a local Modal command to Canopy's remote data/train/evaluate logic.
 
@@ -714,6 +812,23 @@ def main(
             manifest, run_path, split, gallery_count, gallery_seed
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
+    elif action == ModalAction.BENCHMARK:
+        invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        revision = _git_revision()
+        print(f"Modal benchmark ID: {invocation_id}")
+        remote_benchmark_path = benchmark_remote.remote(
+            manifest,
+            config,
+            invocation_id,
+            revision,
+            warmup_steps=warmup_steps,
+            measure_steps=measure_steps,
+            measure_tiles=measure_tiles or None,
+            repeats=repeats,
+            phase_steps=phase_steps,
+            enable_profiler=enable_profiler,
+        )
+        print(f"Benchmark directory in Modal Volume: {remote_benchmark_path}")
     elif action == ModalAction.PIPELINE:
         aoi_list = [
             parse_spacenet_aoi(item.strip()).value
@@ -742,7 +857,8 @@ def main(
         print(f"Completed Modal pipeline: {pipeline_summary}")
     else:
         raise ValueError(
-            "action must be 'download-raw', 'prepare', 'train', 'evaluate', or 'pipeline'"
+            "action must be 'download-raw', 'prepare', 'train', 'evaluate', "
+            "'benchmark', or 'pipeline'"
         )
 
 
@@ -942,6 +1058,37 @@ class ModalBackend:
                     split,
                     gallery_count,
                     gallery_seed,
+                )
+            )
+
+    def _invoke_benchmark_remote(
+        self,
+        manifest_relative_path: str,
+        config_name: str,
+        run_id: str,
+        source_revision: str,
+        *,
+        warmup_steps: int,
+        measure_steps: int,
+        measure_tiles: int | None,
+        repeats: int,
+        phase_steps: int,
+        enable_profiler: bool,
+    ) -> str:
+        """Invoke the remote Modal benchmark function inside an app session."""
+        with modal.enable_output(), app.run():
+            return str(
+                benchmark_remote.remote(
+                    manifest_relative_path,
+                    config_name,
+                    run_id,
+                    source_revision,
+                    warmup_steps=warmup_steps,
+                    measure_steps=measure_steps,
+                    measure_tiles=measure_tiles,
+                    repeats=repeats,
+                    phase_steps=phase_steps,
+                    enable_profiler=enable_profiler,
                 )
             )
 
@@ -1231,6 +1378,48 @@ class ModalBackend:
             local_eval_dir / "metrics.json",
             execution_report_path=remote_report_path,
             split=split,
+            backend=BackendType.MODAL,
+        )
+
+    def benchmark(
+        self,
+        staged_dataset: StagedDataset,
+        config_path: Path,
+        *,
+        run_id: str | None = None,
+        warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+        measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+        measure_tiles: int | None = None,
+        repeats: int = DEFAULT_BENCHMARK_REPEATS,
+        phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+        enable_profiler: bool = True,
+    ) -> BenchmarkResult:
+        """Profile and benchmark training on Modal GPU and download the outputs."""
+        self._require_mounted_volume()
+        invocation_id = _validate_run_id(
+            run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        )
+        source_revision = self._git_revision()
+        remote_benchmark_path = self._invoke_benchmark_remote(
+            staged_dataset.execution_manifest,
+            config_path.name,
+            invocation_id,
+            source_revision,
+            warmup_steps=warmup_steps,
+            measure_steps=measure_steps,
+            measure_tiles=measure_tiles,
+            repeats=repeats,
+            phase_steps=phase_steps,
+            enable_profiler=enable_profiler,
+        )
+        benchmark_folder_name = PurePosixPath(remote_benchmark_path).name
+        local_benchmark_dir = (
+            self.runs_dir / "benchmarks" / benchmark_folder_name
+        ).resolve()
+        self._download_from_volume(remote_benchmark_path, local_benchmark_dir)
+        return read_benchmark_result(
+            local_benchmark_dir,
+            execution_benchmark_path=remote_benchmark_path,
             backend=BackendType.MODAL,
         )
 

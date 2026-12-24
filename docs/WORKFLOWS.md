@@ -46,9 +46,9 @@ flowchart TD
 ```
 
 The runner only calls `download_raw_data(...)`, `prepare_dataset(...)`,
-`stage_dataset(...)`, `train(...)`, and `evaluate(...)` on the composed
-`ExecutionBackend`. Adding a new backend (such as a two-node distributed AWS
-runner for [issue #12](https://github.com/imharrisonking/canopy/issues/12))
+`stage_dataset(...)`, `train(...)`, `evaluate(...)`, and `benchmark(...)` on
+the composed `ExecutionBackend`. Adding a new backend (such as a two-node
+distributed AWS runner for [issue #12](https://github.com/imharrisonking/canopy/issues/12))
 means adding one class implementing `ExecutionBackend` in
 `src/workflows/backends/` and wiring it into `create_backend(...)` in
 `src/workflows/runner.py`.
@@ -134,6 +134,21 @@ uv run --locked --extra workflows canopy-workflow evaluate-test spacenet2-unet-b
   --run runs/<run-id>/<timestamp>-spacenet2-unet-baseline
 ```
 
+### 5. Single-GPU profiling and steady-state benchmarking
+
+```sh
+# Profile and benchmark a config on Modal A10 (3 repeats x 200 tiles + torch.profiler)
+uv run --locked --extra workflows canopy-workflow benchmark \
+  spacenet2-unet-opt-eager \
+  --measure-tiles 200 \
+  --warmup-steps 10 \
+  --repeats 3 \
+  --phase-steps 20
+```
+
+See [Single-GPU benchmarking](BENCHMARKING.md) for measurement conventions,
+bottleneck evidence, and Modal A10 optimisation results.
+
 ## Modal backend behaviour
 
 When the resolved backend is `modal`:
@@ -167,8 +182,9 @@ creation, spend guardrails, and standalone `modal run` usage.
 
 1. Create a new module under `src/workflows/backends/` implementing the
    `ExecutionBackend` methods: `download_raw_data()`, `prepare_dataset()`,
-   `stage_dataset()`, `train()`, and `evaluate()`, returning `RawDataResult`,
-   `PreparedSnapshot`, `StagedDataset`, `TrainingResult`, and `EvaluationResult`.
+   `stage_dataset()`, `train()`, `evaluate()`, and `benchmark()`, returning
+   `RawDataResult`, `PreparedSnapshot`, `StagedDataset`, `TrainingResult`,
+   `EvaluationResult`, and `BenchmarkResult`.
 2. Add the backend enum value in `src/workflows/backends/protocol.py` and the
    constructor branch in `create_backend()` in `src/workflows/runner.py`.
 3. Add offline unit tests in `tests/test_workflows.py` covering staging,

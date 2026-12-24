@@ -129,10 +129,11 @@ uv sync --locked --extra workflows
 uv run --locked --extra workflows canopy-workflow list
 ```
 
-Every TOML file in `configs/experiments/` is discovered automatically (`spacenet2-unet-baseline`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`, `unet-smoke`):
+Every TOML file in `configs/experiments/` is discovered automatically (`spacenet2-unet-baseline`, `spacenet2-unet-opt-eager`, `spacenet2-unet-pilot-128`, `spacenet2-unet-pilot-256`, `spacenet2-unet-smoke`, `unet-smoke`, plus single-GPU ablation configs):
 
 - **`canopy-workflow download <experiment>` (manual only):** populates `data/raw/<AOI>/` (or `data/raw/paris-tiny/` for `raw_source = "smoke-fixture"`) locally, or downloads public SpaceNet 2 AOIs directly into `/mnt/canopy/raw/<AOI>/` on a CPU-only Modal worker when `[compute].backend = "modal"`.
 - **`canopy-workflow run <experiment>`:** checks for an existing prepared snapshot under `data/prepared/<dataset.name>/` (or `/mnt/canopy/datasets/<dataset.name>/` on Modal), otherwise prepares from raw AOIs (failing fast if absent), runs training, and evaluates validation. Add `--detach` on Modal to run `prepare → train → validation` hands-free in the cloud, then pull finished artifacts with **`canopy-workflow sync runs/<run-id>`**.
+- **`canopy-workflow benchmark <experiment>`:** profiles and benchmarks steady-state training throughput, peak GPU memory, synchronized per-phase latency, and `torch.profiler` operators locally or on Modal (also available provider-neutrally via `canopy benchmark`). See [Single-GPU benchmarking](docs/BENCHMARKING.md) for measurement conventions and Modal A10 results (`spacenet2-unet-opt-eager.toml`: **2.84×** throughput, **9.2 min** vs ~24 min 30-epoch wall-clock).
 - **`canopy-workflow evaluate-test <experiment> --run <path>` (manual only):** evaluates the held-out test split once against an explicit local or Modal Volume run path after selection is frozen.
 
 ```sh

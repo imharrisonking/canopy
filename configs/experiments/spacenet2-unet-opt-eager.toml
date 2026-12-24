@@ -1,0 +1,35 @@
+schema_version = 1
+
+[experiment]
+name = "spacenet2-unet-opt-eager"
+seed = 42
+
+[model]
+architecture = "unet"
+base_channels = 16
+
+[dataset]
+name = "paris-full-1km"
+aois = ["AOI_3_Paris"]
+image_scale = 2047.0
+block_size_m = 1000.0
+batch_size = 2
+num_workers = 2
+persistent_workers = true
+prefetch_factor = 2
+augment = true
+
+[training]
+epochs = 30
+optimizer = "adamw"
+loss = "weighted_bce_with_logits"
+learning_rate = 0.001
+weight_decay = 0.0001
+positive_weight = 10.0
+threshold = 0.5
+checkpoint_interval = 1
+precision = "bf16"
+channels_last = true
+
+[compute]
+backend = "modal"

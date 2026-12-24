@@ -37,11 +37,13 @@ def masked_binary_cross_entropy_sum(
     valid_count = int(valid_pixels.sum().item())
     if not valid_count:
         return logits.sum() * 0, 0
+    logits_fp32 = logits.float()
+    target_fp32 = target.float()
     pixel_loss = functional.binary_cross_entropy_with_logits(
-        logits,
-        target,
+        logits_fp32,
+        target_fp32,
         pos_weight=torch.tensor(
-            [positive_weight], dtype=logits.dtype, device=logits.device
+            [positive_weight], dtype=torch.float32, device=logits.device
         ),
         reduction="none",
     )

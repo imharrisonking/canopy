@@ -17,8 +17,15 @@ from canopy.data.spacenet_tiles import (
     SpaceNetPreparationError,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+)
 from workflows.backends.protocol import (
     BackendType,
+    BenchmarkResult,
     DeviceType,
     EvaluationResult,
     EvaluationSplit,
@@ -26,6 +33,7 @@ from workflows.backends.protocol import (
     RawDataResult,
     StagedDataset,
     TrainingResult,
+    read_benchmark_result,
     read_evaluation_result,
     read_prepared_snapshot,
     read_training_result,
@@ -270,5 +278,41 @@ class LocalBackend:
             report_path,
             execution_report_path=str(report_path),
             split=split,
+            backend=BackendType.LOCAL,
+        )
+
+    def benchmark(
+        self,
+        staged_dataset: StagedDataset,
+        config_path: Path,
+        *,
+        run_id: str | None = None,
+        warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+        measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+        measure_tiles: int | None = None,
+        repeats: int = DEFAULT_BENCHMARK_REPEATS,
+        phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+        enable_profiler: bool = True,
+    ) -> BenchmarkResult:
+        """Profile and benchmark steady-state training locally."""
+        del run_id
+        from canopy.training.benchmark import benchmark_training
+
+        benchmark_dir = benchmark_training(
+            manifest_path=staged_dataset.local_manifest,
+            config_path=config_path,
+            device_name=self.device,
+            output_dir=self.runs_dir / "benchmarks",
+            warmup_steps=warmup_steps,
+            measure_steps=measure_steps,
+            measure_tiles=measure_tiles,
+            repeats=repeats,
+            phase_steps=phase_steps,
+            enable_profiler=enable_profiler,
+            allow_heavy_local=self.allow_heavy_local,
+        )
+        return read_benchmark_result(
+            benchmark_dir,
+            execution_benchmark_path=str(benchmark_dir),
             backend=BackendType.LOCAL,
         )

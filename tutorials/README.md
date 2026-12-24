@@ -8,5 +8,6 @@ diagrams) so it can also be published directly on an external website.
 | Tutorial | Covers |
 | --- | --- |
 | [01 · End-to-End Rooftop Segmentation: Data Prep, Modal GPU Training, and Local Inference](01-end-to-end-rooftop-segmentation.md) | Rasterizing building footprints, 1 km density-stratified spatial splits, the Modal A10 U-Net baseline (Val IoU 0.5099 / Test IoU 0.4744), the `canopy-workflow` CLI + detached Modal pipelines, and offline tiled GeoTIFF inference (`safetensors` bundles → georeferenced masks & GeoJSON footprints). |
+| [02 · Profiling and Optimizing Single-GPU Satellite Training](02-profiling-and-optimizing-single-gpu-training.md) | Profiling the Modal A10 U-Net baseline with `canopy benchmark` and `torch.profiler`, eliminating the 37% GeoTIFF I/O stall and 10.6% NCHW↔NHWC transpose overhead (**2.84×** speedup, 24 min → 9.2 min), diagnosing a `torch.compile` backward upsampling regression, and verifying 30-epoch validation quality parity. |
 
 For concise CLI/API reference manuals, see [the project manual](../docs/CONTENTS.md).

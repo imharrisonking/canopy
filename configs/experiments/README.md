@@ -6,7 +6,13 @@ Versioned TOML files in this directory define every reproducible Canopy training
 
 | File | Purpose | Block size | Epochs |
 | --- | --- | ---: | ---: |
-| [`spacenet2-unet-baseline.toml`](spacenet2-unet-baseline.toml) | Full-AOI single-GPU U-Net baseline (`base_channels = 16`) | 1000 m | 30 |
+| [`spacenet2-unet-baseline.toml`](spacenet2-unet-baseline.toml) | Full-AOI single-GPU U-Net baseline (`base_channels = 16`, eager FP32, `num_workers = 0`) | 1000 m | 30 |
+| [`spacenet2-unet-opt-eager.toml`](spacenet2-unet-opt-eager.toml) | Recommended optimised single-GPU config (`num_workers = 2`, persistent/prefetch, BF16, `channels_last`, 2.84× throughput) | 1000 m | 30 |
+| [`spacenet2-unet-opt-dataloader.toml`](spacenet2-unet-opt-dataloader.toml) | Isolated DataLoader tuning ablation (`num_workers = 2`, `persistent_workers`, `prefetch_factor = 2`) | 1000 m | 30 |
+| [`spacenet2-unet-opt-bf16.toml`](spacenet2-unet-opt-bf16.toml) | Isolated BF16 mixed-precision ablation (`precision = "bf16"`) | 1000 m | 30 |
+| [`spacenet2-unet-opt-channels-last.toml`](spacenet2-unet-opt-channels-last.toml) | Isolated NHWC layout ablation (`channels_last = true`) | 1000 m | 30 |
+| [`spacenet2-unet-opt-compile.toml`](spacenet2-unet-opt-compile.toml) | Isolated `torch.compile` ablation (`compile = true`) | 1000 m | 30 |
+| [`spacenet2-unet-opt-combined.toml`](spacenet2-unet-opt-combined.toml) | Full combined ablation including `torch.compile` (slower than `opt-eager` due to upsample backward regression) | 1000 m | 30 |
 | [`spacenet2-unet-pilot-256.toml`](spacenet2-unet-pilot-256.toml) | 256-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 10 |
 | [`spacenet2-unet-pilot-128.toml`](spacenet2-unet-pilot-128.toml) | 128-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 5 |
 | [`spacenet2-unet-smoke.toml`](spacenet2-unet-smoke.toml) | Four-tile offline CPU/CI smoke check (`base_channels = 4`) | 5000 m | 1 |
@@ -48,6 +54,8 @@ image_scale = 2047.0               # float > 0; divides raw RGB digital numbers
 block_size_m = 1000.0              # optional float > 0; must match manifest spatial_split.block_size_m
 batch_size = 2                     # integer >= 1
 num_workers = 0                    # integer >= 0
+# persistent_workers = false       # optional bool; requires num_workers > 0
+# prefetch_factor = 2              # optional int >= 1; requires num_workers > 0
 augment = true                     # optional bool; joint flips + 90-degree rotations on train split
 
 [training]
@@ -59,6 +67,10 @@ weight_decay = 0.0001              # optional float >= 0
 positive_weight = 10.0             # float > 0; foreground class weight in BCE loss
 threshold = 0.5                    # float in [0, 1]; probability threshold for foreground mask
 checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpoint.pt writes
+# precision = "fp32"               # optional: "fp32" (default), "bf16", or "fp16" (CUDA-only with GradScaler)
+# channels_last = false            # optional bool; NHWC tensor/model layout for CUDA conv kernels
+# compile = false                  # optional bool; wraps training model with torch.compile()
+# compile_mode = "default"         # optional: "default", "reduce-overhead", or "max-autotune"
 
 [compute]                          # optional; read by canopy-workflow (ignored by canopy CLI)
 backend = "modal"                  # "local" or "modal"
