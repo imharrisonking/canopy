@@ -11,6 +11,13 @@ from zipfile import ZipFile
 import pytest
 
 from canopy.training.benchmark import benchmark_training, render_benchmark_markdown
+from canopy.training.config import (
+    PrecisionMode,
+    load_experiment_config,
+    validate_experiment_config,
+)
+from canopy.training.engine import TrainingError, resolve_runtime_options, train_model
+from canopy.training.run_artifacts import save_best_model, unwrap_compiled_model
 from workflows.cli import main as workflow_cli_main
 
 
@@ -225,3 +232,131 @@ def test_benchmark_rejects_invalid_counts(tmp_path: Path) -> None:
             device_name="cpu",
             measure_tiles=0,
         )
+
+
+def test_optimization_experiment_configs_load_and_validate() -> None:
+    """Every versioned optimization experiment TOML validates cleanly."""
+    experiments_dir = Path(__file__).parents[1] / "configs" / "experiments"
+    names = [
+        "spacenet2-unet-opt-dataloader.toml",
+        "spacenet2-unet-opt-bf16.toml",
+        "spacenet2-unet-opt-channels-last.toml",
+        "spacenet2-unet-opt-compile.toml",
+        "spacenet2-unet-opt-combined.toml",
+    ]
+    for name in names:
+        config = load_experiment_config(experiments_dir / name)
+        assert config["dataset"]["batch_size"] == 2
+        assert config["training"]["epochs"] == 30
+
+
+def test_optimization_config_validation_and_runtime_guards() -> None:
+    """Reject invalid DataLoader, precision, and compile config combinations."""
+    import copy
+
+    import torch
+
+    baseline_path = (
+        Path(__file__).parents[1]
+        / "configs"
+        / "experiments"
+        / "spacenet2-unet-smoke.toml"
+    )
+    baseline = load_experiment_config(baseline_path)
+
+    bad_persistent = copy.deepcopy(baseline)
+    bad_persistent["dataset"]["persistent_workers"] = True
+    with pytest.raises(ValueError, match="persistent_workers"):
+        validate_experiment_config(bad_persistent)
+
+    bad_prefetch = copy.deepcopy(baseline)
+    bad_prefetch["dataset"]["prefetch_factor"] = 2
+    with pytest.raises(ValueError, match="prefetch_factor"):
+        validate_experiment_config(bad_prefetch)
+
+    bad_precision = copy.deepcopy(baseline)
+    bad_precision["training"]["precision"] = "fp8"
+    with pytest.raises(ValueError, match="training.precision"):
+        validate_experiment_config(bad_precision)
+
+    bad_compile_mode = copy.deepcopy(baseline)
+    bad_compile_mode["training"]["compile_mode"] = "turbo"
+    with pytest.raises(ValueError, match="training.compile_mode"):
+        validate_experiment_config(bad_compile_mode)
+
+    fp16_config = copy.deepcopy(baseline)
+    fp16_config["training"]["precision"] = "fp16"
+    validate_experiment_config(fp16_config)
+    with pytest.raises(TrainingError, match="requires CUDA"):
+        resolve_runtime_options(fp16_config, torch.device("cpu"))
+
+    bf16_config = copy.deepcopy(baseline)
+    bf16_config["training"]["precision"] = "bf16"
+    bf16_config["training"]["channels_last"] = True
+    resolved = resolve_runtime_options(bf16_config, torch.device("cpu"))
+    assert resolved.precision is PrecisionMode.BF16
+    assert resolved.autocast_dtype is torch.bfloat16
+    assert not resolved.use_grad_scaler
+    assert resolved.channels_last is True
+
+
+def test_save_best_model_unwraps_compiled_wrapper(tmp_path: Path) -> None:
+    """Compiled models still save portable unwrapped ``UNet`` state dicts."""
+    import torch
+
+    from canopy.models.unet import UNet
+
+    class _FakeCompiledWrapper(torch.nn.Module):
+        def __init__(self, inner: torch.nn.Module) -> None:
+            super().__init__()
+            self._orig_mod = inner
+
+    raw = UNet(base_channels=4)
+    wrapped = _FakeCompiledWrapper(raw)
+    assert unwrap_compiled_model(wrapped) is raw
+    out_path = tmp_path / "best_model.pt"
+    save_best_model(wrapped, out_path)
+    loaded = torch.load(out_path, map_location="cpu", weights_only=True)
+    assert set(loaded.keys()) == set(raw.state_dict().keys())
+    assert all(not key.startswith("_orig_mod.") for key in loaded)
+
+
+@pytest.mark.integration
+def test_cpu_bf16_and_channels_last_training_and_benchmark(tmp_path: Path) -> None:
+    """Train and benchmark with BF16 autocast and channels_last on CPU smoke data."""
+    manifest_path = _prepare_smoke_snapshot(tmp_path)
+    smoke_path = (
+        Path(__file__).parents[1]
+        / "configs"
+        / "experiments"
+        / "spacenet2-unet-smoke.toml"
+    )
+    opt_config_path = tmp_path / "smoke-bf16-nhwc.toml"
+    base_text = smoke_path.read_text(encoding="utf-8").replace(
+        "checkpoint_interval = 1",
+        'checkpoint_interval = 1\nprecision = "bf16"\nchannels_last = true',
+    )
+    opt_config_path.write_text(base_text, encoding="utf-8")
+
+    run_dir = train_model(
+        manifest_path,
+        opt_config_path,
+        device_name="cpu",
+        runs_dir=tmp_path / "runs",
+    )
+    assert (run_dir / "best_model.pt").is_file()
+
+    bench_dir = benchmark_training(
+        manifest_path,
+        opt_config_path,
+        device_name="cpu",
+        output_dir=tmp_path / "benchmarks",
+        warmup_steps=1,
+        measure_steps=2,
+        repeats=2,
+        phase_steps=1,
+        enable_profiler=False,
+    )
+    report = json.loads((bench_dir / "benchmark.json").read_text(encoding="utf-8"))
+    assert report["settings"]["precision"] == "bf16"
+    assert report["settings"]["channels_last"] is True

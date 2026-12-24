@@ -30,6 +30,7 @@ class ResumeCheckpoint(TypedDict):
     data_loader_rng_state: torch.Tensor
     torch_rng_state: torch.Tensor
     cuda_rng_states: NotRequired[list[torch.Tensor]]
+    grad_scaler_state_dict: NotRequired[dict[str, object]]
 
 
 def create_run_directory(
@@ -103,8 +104,14 @@ def create_run_directory(
     return run_dir
 
 
+def unwrap_compiled_model(model: nn.Module) -> nn.Module:
+    """Return the underlying module when ``model`` was wrapped by ``torch.compile``."""
+    orig_mod = getattr(model, "_orig_mod", None)
+    return orig_mod if isinstance(orig_mod, nn.Module) else model
+
+
 def save_best_model(model: nn.Module, path: Path) -> None:
-    """Save the selected model weights as portable CPU tensors.
+    """Save the selected model weights as portable contiguous CPU tensors.
 
     Args:
         model: Model whose current parameters were selected on validation.
@@ -113,7 +120,11 @@ def save_best_model(model: nn.Module, path: Path) -> None:
     Raises:
         OSError: If the checkpoint cannot be written.
     """
-    state = {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()}
+    unwrapped = unwrap_compiled_model(model)
+    state = {
+        name: tensor.detach().cpu().contiguous()
+        for name, tensor in unwrapped.state_dict().items()
+    }
     _atomic_torch_save(state, path)
 
 
@@ -125,6 +136,8 @@ def save_resume_checkpoint(
     best_iou: float,
     best_loss: float,
     data_loader_generator: torch.Generator,
+    *,
+    grad_scaler: torch.amp.GradScaler | None = None,
 ) -> None:
     """Atomically save model, optimizer, progress, and random-generator state.
 
@@ -136,21 +149,26 @@ def save_resume_checkpoint(
         best_iou: Best validation IoU observed so far.
         best_loss: Validation loss associated with the selected model.
         data_loader_generator: Generator controlling training sample order.
+        grad_scaler: Optional enabled AMP gradient scaler whose state should
+            be preserved across resumes.
 
     Raises:
         OSError: If the checkpoint cannot be written.
     """
+    unwrapped = unwrap_compiled_model(model)
     checkpoint: ResumeCheckpoint = {
         "epoch": epoch,
-        "model_state_dict": model.state_dict(),
+        "model_state_dict": unwrapped.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "best_validation_iou": best_iou,
         "best_validation_loss": best_loss,
         "data_loader_rng_state": data_loader_generator.get_state(),
         "torch_rng_state": torch.get_rng_state(),
     }
-    if next(model.parameters()).device.type == "cuda":
+    if next(unwrapped.parameters()).device.type == "cuda":
         checkpoint["cuda_rng_states"] = torch.cuda.get_rng_state_all()
+    if grad_scaler is not None and grad_scaler.is_enabled():
+        checkpoint["grad_scaler_state_dict"] = grad_scaler.state_dict()
     _atomic_torch_save(checkpoint, path)
 
 

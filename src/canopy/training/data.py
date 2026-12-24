@@ -203,6 +203,8 @@ def build_data_loader(
     shuffle: bool,
     generator: torch.Generator | None = None,
     pin_memory: bool = False,
+    persistent_workers: bool = False,
+    prefetch_factor: int | None = None,
 ) -> torch.utils.data.DataLoader[tuple[Tensor, Tensor, Tensor, list[str]]]:
     """Create a loader with seeded worker initialization and optional shuffling.
 
@@ -213,6 +215,10 @@ def build_data_loader(
         shuffle: Whether to reshuffle sample order each epoch.
         generator: Generator controlling shuffle order and worker seeds.
         pin_memory: Whether to pin host tensors for accelerator transfers.
+        persistent_workers: Keep worker processes alive across epochs when
+            ``num_workers > 0``.
+        prefetch_factor: Number of batches loaded in advance by each worker
+            when ``num_workers > 0`` (``None`` uses PyTorch's default).
 
     Returns:
         A PyTorch data loader that collates image, target, validity, and tile IDs.
@@ -225,6 +231,8 @@ def build_data_loader(
         worker_init_fn=seed_data_worker if num_workers else None,
         generator=generator,
         pin_memory=pin_memory,
+        persistent_workers=persistent_workers if num_workers > 0 else False,
+        prefetch_factor=prefetch_factor if num_workers > 0 else None,
     )
 
 

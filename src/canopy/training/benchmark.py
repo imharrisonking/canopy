@@ -42,9 +42,14 @@ from canopy.training.config import (
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
 from canopy.training.engine import (
+    TrainingRuntimeOptions,
     _reset_peak_cuda_memory,
     _seed_random_generators,
+    autocast_context,
+    create_grad_scaler,
+    prepare_model_for_training,
     resolve_device,
+    resolve_runtime_options,
 )
 from canopy.training.losses import masked_binary_cross_entropy_sum
 from canopy.training.run_artifacts import _git_revision, write_json_atomically
@@ -261,8 +266,10 @@ def _run_training_step(
     positive_weight: float,
     threshold: float,
     counts: BinaryCounts,
+    runtime_options: TrainingRuntimeOptions,
+    grad_scaler: torch.amp.GradScaler,
 ) -> int:
-    """Execute one baseline training step matching ``canopy.training.engine``.
+    """Execute one training step matching ``canopy.training.engine``.
 
     Args:
         model: Segmentation model under test.
@@ -272,29 +279,42 @@ def _run_training_step(
         positive_weight: Foreground loss weight.
         threshold: Foreground probability threshold.
         counts: Confusion-count accumulator updated each step.
+        runtime_options: Resolved AMP, layout, and compile settings.
+        grad_scaler: Active or disabled AMP gradient scaler.
 
     Returns:
         Number of tiles processed in this batch.
     """
     images, targets, valid, _ = batch
     non_blocking = device.type == "cuda"
-    images = images.to(device, non_blocking=non_blocking)
+    if runtime_options.channels_last:
+        images = images.to(
+            device, memory_format=torch.channels_last, non_blocking=non_blocking
+        )
+    else:
+        images = images.to(device, non_blocking=non_blocking)
     targets = targets.to(device, non_blocking=non_blocking)
     valid = valid.to(device, non_blocking=non_blocking)
     optimizer.zero_grad(set_to_none=True)
-    logits = model(images)
-    loss_sum, valid_count = masked_binary_cross_entropy_sum(
-        logits,
-        targets,
-        valid,
-        positive_weight=positive_weight,
-    )
-    if valid_count:
-        loss = loss_sum / valid_count
-        loss.backward()
-        optimizer.step()
+    with autocast_context(device, runtime_options):
+        logits = model(images)
+        loss_sum, valid_count = masked_binary_cross_entropy_sum(
+            logits,
+            targets,
+            valid,
+            positive_weight=positive_weight,
+        )
+        loss = loss_sum / valid_count if valid_count else None
+    if loss is not None:
+        if grad_scaler.is_enabled():
+            grad_scaler.scale(loss).backward()
+            grad_scaler.step(optimizer)
+            grad_scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
         _ = float(loss.detach().item())
-        counts.update(logits.detach(), targets, valid, threshold=threshold)
+        counts.update(logits.detach().float(), targets, valid, threshold=threshold)
     return int(images.shape[0])
 
 
@@ -307,6 +327,8 @@ def _measure_phase_breakdown(
     steps: int,
     positive_weight: float,
     threshold: float,
+    runtime_options: TrainingRuntimeOptions,
+    grad_scaler: torch.amp.GradScaler,
 ) -> BenchmarkPhaseBreakdown:
     """Attribute average per-step latency across data load, H2D, compute, and sync.
 
@@ -331,7 +353,12 @@ def _measure_phase_breakdown(
         data_load_s += t1 - t0
         total_tiles += int(images.shape[0])
 
-        images = images.to(device, non_blocking=non_blocking)
+        if runtime_options.channels_last:
+            images = images.to(
+                device, memory_format=torch.channels_last, non_blocking=non_blocking
+            )
+        else:
+            images = images.to(device, non_blocking=non_blocking)
         targets = targets.to(device, non_blocking=non_blocking)
         valid = valid.to(device, non_blocking=non_blocking)
         _sync_device(device)
@@ -339,28 +366,34 @@ def _measure_phase_breakdown(
         h2d_s += t2 - t1
 
         optimizer.zero_grad(set_to_none=True)
-        logits = model(images)
-        loss_sum, valid_count = masked_binary_cross_entropy_sum(
-            logits,
-            targets,
-            valid,
-            positive_weight=positive_weight,
-        )
-        loss = loss_sum / valid_count if valid_count else None
+        with autocast_context(device, runtime_options):
+            logits = model(images)
+            loss_sum, valid_count = masked_binary_cross_entropy_sum(
+                logits,
+                targets,
+                valid,
+                positive_weight=positive_weight,
+            )
+            loss = loss_sum / valid_count if valid_count else None
         _sync_device(device)
         t3 = time.perf_counter()
         forward_loss_s += t3 - t2
 
         if loss is not None:
-            loss.backward()
-            optimizer.step()
+            if grad_scaler.is_enabled():
+                grad_scaler.scale(loss).backward()
+                grad_scaler.step(optimizer)
+                grad_scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
         _sync_device(device)
         t4 = time.perf_counter()
         backward_step_s += t4 - t3
 
         if loss is not None:
             _ = float(loss.detach().item())
-            counts.update(logits.detach(), targets, valid, threshold=threshold)
+            counts.update(logits.detach().float(), targets, valid, threshold=threshold)
         _sync_device(device)
         t5 = time.perf_counter()
         metric_sync_s += t5 - t4
@@ -409,6 +442,8 @@ def _run_torch_profiler(
     *,
     positive_weight: float,
     threshold: float,
+    runtime_options: TrainingRuntimeOptions,
+    grad_scaler: torch.amp.GradScaler,
     wait_steps: int,
     warmup_steps: int,
     active_steps: int,
@@ -446,6 +481,8 @@ def _run_torch_profiler(
                 positive_weight=positive_weight,
                 threshold=threshold,
                 counts=counts,
+                runtime_options=runtime_options,
+                grad_scaler=grad_scaler,
             )
             _sync_device(device)
             prof.step()
@@ -468,15 +505,21 @@ def _run_torch_profiler(
     self_cpu_total_us = 0.0
     self_device_total_us = 0.0
     for event in averages:
+        name = str(getattr(event, "key", "unknown"))
+        event_device = getattr(event, "device_type", None)
         self_cpu_us = float(getattr(event, "self_cpu_time_total", 0.0))
         cpu_us = float(getattr(event, "cpu_time_total", 0.0))
         self_dev_us = _event_device_time_us(event, self_time=True)
         dev_us = _event_device_time_us(event, self_time=False)
-        self_cpu_total_us += self_cpu_us
-        self_device_total_us += self_dev_us
+        if event_device == torch.autograd.DeviceType.CPU:
+            self_cpu_total_us += self_cpu_us
+        if event_device == torch.autograd.DeviceType.CUDA:
+            self_device_total_us += self_dev_us
+        if name.startswith("ProfilerStep"):
+            continue
         records.append(
             {
-                "name": str(getattr(event, "key", "unknown")),
+                "name": name,
                 "count": int(getattr(event, "count", 0)),
                 "self_cpu_ms": round(self_cpu_us / 1000.0, 3),
                 "cpu_ms": round(cpu_us / 1000.0, 3),
@@ -521,16 +564,32 @@ def render_benchmark_markdown(report: BenchmarkReport) -> str:
     steady = report["steady_state"]
     phases = report["phase_breakdown"]
 
+    ram_raw = hw.get("memory_total_gib")
+    ram_text = f"{ram_raw:.1f} GiB" if isinstance(ram_raw, (int, float)) else "unknown"
+    cloud_compute = hw.get("cloud_compute")
+    compute_text = f", compute=({cloud_compute})" if cloud_compute else ""
+
     lines = [
         f"# Benchmark: `{report['experiment']}`",
         "",
         f"- **Benchmark ID:** `{report['benchmark_id']}`",
         f"- **Git revision:** `{str(report['git_revision'])[:12]}`",
         f"- **Device / GPU:** `{settings['device']}` ({hw.get('accelerator', 'unknown')})",
-        f"- **Host:** CPUs={hw.get('cpu_count')}, RAM={hw.get('memory_total_gib')} GiB, provider={hw.get('cloud_provider')}",
+        f"- **Host:** CPUs={hw.get('cpu_count')}, RAM={ram_text}, provider={hw.get('cloud_provider')}{compute_text}",
         f"- **Software:** Python {env.get('python')}, PyTorch {env.get('pytorch')}, CUDA {env.get('cuda_runtime')}, cuDNN {env.get('cudnn_version')}, Rasterio {env.get('rasterio')}",
         f"- **Dataset:** snapshot `{str(ds.get('snapshot_id', 'unknown'))[:12]}`, train_tiles={ds.get('train_tiles')}, resolution={ds.get('input_resolution')}",
-        f"- **Config:** batch_size={settings['batch_size']}, num_workers={settings['num_workers']}, pin_memory={settings['pin_memory']}, warmup_steps={startup['warmup_steps']}, repeats={steady['repeats']} x {steady['steps_per_repeat']} steps",
+        (
+            f"- **Config:** batch_size={settings['batch_size']}, "
+            f"num_workers={settings['num_workers']}, "
+            f"persistent_workers={settings.get('persistent_workers', False)}, "
+            f"prefetch_factor={settings.get('prefetch_factor')}, "
+            f"pin_memory={settings['pin_memory']}, "
+            f"precision={settings.get('precision', 'fp32')}, "
+            f"channels_last={settings.get('channels_last', False)}, "
+            f"compile={settings.get('compile', False)}, "
+            f"warmup_steps={startup['warmup_steps']}, "
+            f"repeats={steady['repeats']} x {steady['steps_per_repeat']} steps"
+        ),
         "",
         "## Startup vs steady-state throughput",
         "",
@@ -538,6 +597,7 @@ def render_benchmark_markdown(report: BenchmarkReport) -> str:
         "| --- | ---: |",
         f"| Dataset init | {startup['dataset_init_seconds']:.2f} s |",
         f"| Model + optimizer init | {startup['model_init_seconds']:.2f} s |",
+        f"| `torch.compile()` call | {startup['compile_call_seconds']:.3f} s |",
         f"| First step (lazy init/compile) | {startup['first_step_seconds']:.3f} s |",
         f"| Warm-up ({startup['warmup_steps']} steps) | {startup['warmup_seconds']:.2f} s |",
         f"| Steady-state throughput (median) | {steady['median_tiles_per_second']:.2f} tiles/s |",
@@ -711,6 +771,7 @@ def benchmark_training(
     (benchmark_dir / "source-config.toml").write_bytes(config_path.read_bytes())
 
     train_generator = torch.Generator().manual_seed(seed)
+    runtime_options = resolve_runtime_options(config, device)
     train_loader = build_data_loader(
         train_dataset,
         batch_size=batch_size,
@@ -718,18 +779,23 @@ def benchmark_training(
         shuffle=True,
         generator=train_generator,
         pin_memory=pin_memory,
+        persistent_workers=runtime_options.persistent_workers,
+        prefetch_factor=runtime_options.prefetch_factor,
     )
 
     model_started = time.perf_counter()
-    model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    raw_model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    if runtime_options.channels_last:
+        raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        raw_model.parameters(),
         lr=float(config["training"]["learning_rate"]),
         weight_decay=float(config["training"].get("weight_decay", 0.0)),
     )
+    grad_scaler = create_grad_scaler(device, runtime_options)
     _sync_device(device)
     model_init_seconds = time.perf_counter() - model_started
-    compile_call_seconds = 0.0
+    model, compile_call_seconds = prepare_model_for_training(raw_model, runtime_options)
 
     positive_weight = float(config["training"]["positive_weight"])
     threshold = float(config["training"]["threshold"])
@@ -751,6 +817,8 @@ def benchmark_training(
             positive_weight=positive_weight,
             threshold=threshold,
             counts=warmup_counts,
+            runtime_options=runtime_options,
+            grad_scaler=grad_scaler,
         )
         if step_idx == 0:
             _sync_device(device)
@@ -760,7 +828,8 @@ def benchmark_training(
     overall_peak_alloc, overall_peak_reserved = _cuda_peak_memory_mib(device)
 
     logger.info(
-        "Warm-up complete: first_step=%.3fs warmup=%d steps in %.2fs",
+        "Warm-up complete: compile_call=%.3fs first_step=%.3fs warmup=%d steps in %.2fs",
+        compile_call_seconds,
         first_step_seconds,
         warmup_steps,
         warmup_seconds,
@@ -786,6 +855,8 @@ def benchmark_training(
                 positive_weight=positive_weight,
                 threshold=threshold,
                 counts=repeat_counts,
+                runtime_options=runtime_options,
+                grad_scaler=grad_scaler,
             )
         _sync_device(device)
         elapsed_s = time.perf_counter() - repeat_started
@@ -828,6 +899,8 @@ def benchmark_training(
         steps=phase_steps,
         positive_weight=positive_weight,
         threshold=threshold,
+        runtime_options=runtime_options,
+        grad_scaler=grad_scaler,
     )
     logger.info(
         "Phase breakdown (%d steps): data=%.2fms (%.1f%%) h2d=%.2fms (%.1f%%) "
@@ -855,6 +928,8 @@ def benchmark_training(
             benchmark_dir,
             positive_weight=positive_weight,
             threshold=threshold,
+            runtime_options=runtime_options,
+            grad_scaler=grad_scaler,
             wait_steps=profiler_wait_steps,
             warmup_steps=profiler_warmup_steps,
             active_steps=profiler_active_steps,
@@ -906,7 +981,11 @@ def benchmark_training(
         "warmup_steps": warmup_steps,
         "warmup_seconds": round(warmup_seconds, 4),
         "total_startup_seconds": round(
-            dataset_init_seconds + model_init_seconds + warmup_seconds, 4
+            dataset_init_seconds
+            + model_init_seconds
+            + compile_call_seconds
+            + warmup_seconds,
+            4,
         ),
     }
 
@@ -933,10 +1012,18 @@ def benchmark_training(
             "device": str(device),
             "batch_size": batch_size,
             "num_workers": num_workers,
+            "persistent_workers": runtime_options.persistent_workers,
+            "prefetch_factor": runtime_options.prefetch_factor,
             "pin_memory": pin_memory,
             "augment": bool(config["dataset"].get("augment", False)),
-            "precision": "fp32",
-            "compile": False,
+            "precision": runtime_options.precision.value,
+            "channels_last": runtime_options.channels_last,
+            "compile": runtime_options.compile_enabled,
+            "compile_mode": (
+                runtime_options.compile_mode
+                if runtime_options.compile_enabled
+                else None
+            ),
             "cudnn_benchmark": bool(getattr(torch.backends.cudnn, "benchmark", False)),
             "cudnn_deterministic": bool(
                 getattr(torch.backends.cudnn, "deterministic", False)

@@ -7,6 +7,8 @@ import logging
 import random
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +20,14 @@ from canopy.evaluation.runner import evaluate_model
 from canopy.models.unet import UNet
 from canopy.resources import check_local_training_resources
 from canopy.training.config import (
+    DEFAULT_CHANNELS_LAST,
+    DEFAULT_COMPILE,
+    DEFAULT_COMPILE_MODE,
+    DEFAULT_PERSISTENT_WORKERS,
+    DEFAULT_PRECISION,
+    DEFAULT_PREFETCH_FACTOR,
     ExperimentConfig,
+    PrecisionMode,
     load_experiment_config,
     validate_spatial_split_matches_manifest,
 )
@@ -38,6 +47,135 @@ logger = logging.getLogger(__name__)
 
 class TrainingError(RuntimeError):
     """Raised when a requested training or evaluation setup is unavailable."""
+
+
+@dataclass(frozen=True)
+class TrainingRuntimeOptions:
+    """Resolved execution performance options for training and benchmarking.
+
+    Attributes:
+        precision: Numeric precision mode (``fp32``, ``bf16``, or ``fp16``).
+        autocast_dtype: PyTorch autocast dtype when mixed precision is active,
+            or ``None`` for eager FP32.
+        use_grad_scaler: Whether CUDA FP16 gradient scaling is enabled.
+        channels_last: Whether 4D image tensors and model weights use NHWC
+            ``channels_last`` memory layout.
+        compile_enabled: Whether ``torch.compile`` wraps the training model.
+        compile_mode: Mode passed to ``torch.compile`` when enabled.
+        persistent_workers: Keep DataLoader worker processes alive across epochs.
+        prefetch_factor: Batches prefetched per DataLoader worker.
+    """
+
+    precision: PrecisionMode
+    autocast_dtype: torch.dtype | None
+    use_grad_scaler: bool
+    channels_last: bool
+    compile_enabled: bool
+    compile_mode: str
+    persistent_workers: bool
+    prefetch_factor: int | None
+
+
+def resolve_runtime_options(
+    config: ExperimentConfig, device: torch.device
+) -> TrainingRuntimeOptions:
+    """Validate and resolve precision, layout, compile, and DataLoader options.
+
+    Args:
+        config: Validated experiment configuration.
+        device: Resolved PyTorch compute device.
+
+    Returns:
+        Concrete runtime options safe for ``device``.
+
+    Raises:
+        TrainingError: If a requested precision mode is unsupported on ``device``.
+    """
+    training = config["training"]
+    dataset = config["dataset"]
+    precision = PrecisionMode(training.get("precision", DEFAULT_PRECISION.value))
+    if precision is PrecisionMode.FP32:
+        autocast_dtype: torch.dtype | None = None
+        use_grad_scaler = False
+    elif precision is PrecisionMode.BF16:
+        if device.type == "cuda" and not torch.cuda.is_bf16_supported():
+            raise TrainingError(
+                "training.precision='bf16' was requested, but this CUDA device "
+                "does not support bfloat16"
+            )
+        if device.type == "mps":
+            raise TrainingError(
+                "training.precision='bf16' is not supported on MPS in Canopy; "
+                "use 'fp32' on MPS or 'bf16' on CUDA/CPU"
+            )
+        autocast_dtype = torch.bfloat16
+        use_grad_scaler = False
+    else:
+        if device.type != "cuda":
+            raise TrainingError(
+                f"training.precision='fp16' requires CUDA, but device is {device.type!r}"
+            )
+        autocast_dtype = torch.float16
+        use_grad_scaler = True
+
+    return TrainingRuntimeOptions(
+        precision=precision,
+        autocast_dtype=autocast_dtype,
+        use_grad_scaler=use_grad_scaler,
+        channels_last=bool(training.get("channels_last", DEFAULT_CHANNELS_LAST)),
+        compile_enabled=bool(training.get("compile", DEFAULT_COMPILE)),
+        compile_mode=str(training.get("compile_mode", DEFAULT_COMPILE_MODE)),
+        persistent_workers=bool(
+            dataset.get("persistent_workers", DEFAULT_PERSISTENT_WORKERS)
+        ),
+        prefetch_factor=dataset.get("prefetch_factor", DEFAULT_PREFETCH_FACTOR),
+    )
+
+
+def autocast_context(
+    device: torch.device, options: TrainingRuntimeOptions
+) -> AbstractContextManager[None]:
+    """Return an AMP autocast context manager matching ``options``."""
+    if options.autocast_dtype is None:
+        return nullcontext()
+    return torch.amp.autocast(
+        device_type=device.type,
+        dtype=options.autocast_dtype,
+        enabled=True,
+    )
+
+
+def create_grad_scaler(
+    device: torch.device, options: TrainingRuntimeOptions
+) -> torch.amp.GradScaler:
+    """Create an enabled CUDA GradScaler for FP16 or a no-op disabled scaler."""
+    if device.type == "cuda":
+        return torch.amp.GradScaler("cuda", enabled=options.use_grad_scaler)
+    return torch.amp.GradScaler("cpu", enabled=False)
+
+
+def prepare_model_for_training(
+    raw_model: nn.Module, options: TrainingRuntimeOptions
+) -> tuple[nn.Module, float]:
+    """Apply optional ``channels_last`` layout and ``torch.compile`` wrapper.
+
+    Args:
+        raw_model: Unwrapped model already moved to the target device and
+            loaded with any resumed weights.
+        options: Resolved runtime options.
+
+    Returns:
+        Tuple of ``(execution_model, compile_call_seconds)`` where
+        ``execution_model`` is either ``raw_model`` or its compiled wrapper.
+    """
+    if options.channels_last:
+        raw_model.to(memory_format=torch.channels_last)
+    if not options.compile_enabled:
+        return raw_model, 0.0
+    compile_started = time.perf_counter()
+    compiled_model = torch.compile(raw_model, mode=options.compile_mode)
+    compile_call_seconds = time.perf_counter() - compile_started
+    return compiled_model, compile_call_seconds
 
 
 def _reset_peak_cuda_memory(device: torch.device) -> None:
@@ -180,6 +318,7 @@ def train_model(
             )
 
     train_generator = torch.Generator().manual_seed(seed)
+    runtime_options = resolve_runtime_options(config, device)
     train_loader = build_data_loader(
         train_dataset,
         batch_size=int(config["dataset"]["batch_size"]),
@@ -187,13 +326,18 @@ def train_model(
         shuffle=True,
         generator=train_generator,
         pin_memory=device.type == "cuda",
+        persistent_workers=runtime_options.persistent_workers,
+        prefetch_factor=runtime_options.prefetch_factor,
     )
-    model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    raw_model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    if runtime_options.channels_last:
+        raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        raw_model.parameters(),
         lr=float(config["training"]["learning_rate"]),
         weight_decay=float(config["training"].get("weight_decay", 0.0)),
     )
+    grad_scaler = create_grad_scaler(device, runtime_options)
     start_epoch = 1
     best_iou = -1.0
     best_loss = float("inf")
@@ -215,8 +359,10 @@ def train_model(
             raise TrainingError(
                 "Resume file is not a Canopy latest training checkpoint"
             )
-        model.load_state_dict(checkpoint["model_state_dict"])
+        raw_model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if grad_scaler.is_enabled() and "grad_scaler_state_dict" in checkpoint:
+            grad_scaler.load_state_dict(checkpoint["grad_scaler_state_dict"])
         start_epoch = int(checkpoint["epoch"]) + 1
         best_iou = float(checkpoint["best_validation_iou"])
         best_loss = float(checkpoint["best_validation_loss"])
@@ -225,15 +371,22 @@ def train_model(
         if device.type == "cuda" and "cuda_rng_states" in checkpoint:
             torch.cuda.set_rng_state_all(checkpoint["cuda_rng_states"])
 
+    train_model_handle, compile_call_seconds = prepare_model_for_training(
+        raw_model, runtime_options
+    )
     total_epochs = int(config["training"]["epochs"])
     logger.info(
         "Training run ready: run_dir=%s device=%s epochs=%d batch_size=%d "
-        "num_workers=%d resume=%s",
+        "num_workers=%d precision=%s channels_last=%s compile=%s (%.2fs) resume=%s",
         run_dir,
         device,
         total_epochs,
         int(config["dataset"]["batch_size"]),
         int(config["dataset"]["num_workers"]),
+        runtime_options.precision.value,
+        runtime_options.channels_last,
+        runtime_options.compile_enabled,
+        compile_call_seconds,
         resume_checkpoint is not None,
     )
     if start_epoch > total_epochs:
@@ -248,15 +401,17 @@ def train_model(
         epoch_started = time.perf_counter()
         logger.info("Epoch %d/%d started", epoch, total_epochs)
         train_metrics = _train_epoch(
-            model,
+            train_model_handle,
             train_loader,
             optimizer,
             device,
             positive_weight=float(config["training"]["positive_weight"]),
             threshold=float(config["training"]["threshold"]),
+            runtime_options=runtime_options,
+            grad_scaler=grad_scaler,
         )
         validation_metrics, _ = evaluate_model(
-            model,
+            raw_model,
             validation_dataset,
             device=device,
             batch_size=int(config["dataset"]["batch_size"]),
@@ -269,7 +424,7 @@ def train_model(
         is_best = val_iou > best_iou or (val_iou == best_iou and val_loss < best_loss)
         if is_best:
             best_iou, best_loss = val_iou, val_loss
-            save_best_model(model, run_dir / "best_model.pt")
+            save_best_model(raw_model, run_dir / "best_model.pt")
             write_json_atomically(
                 {
                     "epoch": epoch,
@@ -298,12 +453,13 @@ def train_model(
             checkpoint_path = run_dir / "latest_checkpoint.pt"
             save_resume_checkpoint(
                 checkpoint_path,
-                model,
+                raw_model,
                 optimizer,
                 epoch,
                 best_iou,
                 best_loss,
                 train_generator,
+                grad_scaler=grad_scaler,
             )
             logger.info(
                 "Saved resume checkpoint: epoch=%d path=%s", epoch, checkpoint_path
@@ -363,6 +519,8 @@ def _train_epoch(
     *,
     positive_weight: float,
     threshold: float,
+    runtime_options: TrainingRuntimeOptions,
+    grad_scaler: torch.amp.GradScaler,
 ) -> dict[str, float | int]:
     """Run one optimizer epoch and return valid-pixel-weighted loss.
 
@@ -373,6 +531,8 @@ def _train_epoch(
         device: Explicit compute device.
         positive_weight: Weight applied to building pixels in BCE loss.
         threshold: Probability threshold used for epoch metrics.
+        runtime_options: Resolved AMP, layout, and compile settings.
+        grad_scaler: Active or disabled AMP gradient scaler.
 
     Returns:
         Valid-pixel-weighted loss and micro-aggregated foreground counts/metrics.
@@ -384,26 +544,38 @@ def _train_epoch(
     loss_total = 0.0
     valid_total = 0
     counts = BinaryCounts()
+    non_blocking = device.type == "cuda"
     for images, targets, valid, _ in loader:
-        images = images.to(device, non_blocking=device.type == "cuda")
-        targets = targets.to(device, non_blocking=device.type == "cuda")
-        valid = valid.to(device, non_blocking=device.type == "cuda")
+        if runtime_options.channels_last:
+            images = images.to(
+                device, memory_format=torch.channels_last, non_blocking=non_blocking
+            )
+        else:
+            images = images.to(device, non_blocking=non_blocking)
+        targets = targets.to(device, non_blocking=non_blocking)
+        valid = valid.to(device, non_blocking=non_blocking)
         optimizer.zero_grad(set_to_none=True)
-        logits = model(images)
-        loss_sum, valid_count = masked_binary_cross_entropy_sum(
-            logits,
-            targets,
-            valid,
-            positive_weight=positive_weight,
-        )
-        if not valid_count:
-            continue
-        loss = loss_sum / valid_count
-        loss.backward()
-        optimizer.step()
+        with autocast_context(device, runtime_options):
+            logits = model(images)
+            loss_sum, valid_count = masked_binary_cross_entropy_sum(
+                logits,
+                targets,
+                valid,
+                positive_weight=positive_weight,
+            )
+            if not valid_count:
+                continue
+            loss = loss_sum / valid_count
+        if grad_scaler.is_enabled():
+            grad_scaler.scale(loss).backward()
+            grad_scaler.step(optimizer)
+            grad_scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
         loss_total += float(loss.detach().item()) * valid_count
         valid_total += valid_count
-        counts.update(logits.detach(), targets, valid, threshold=threshold)
+        counts.update(logits.detach().float(), targets, valid, threshold=threshold)
     if not valid_total:
         raise ValueError("Training split contains no observed pixels")
     return {"loss": loss_total / valid_total, **counts.as_metrics()}

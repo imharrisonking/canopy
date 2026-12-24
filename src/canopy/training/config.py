@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from enum import StrEnum
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
@@ -12,6 +13,24 @@ from canopy.data.spacenet_tiles import (
     SpaceNetPreparationError,
     parse_spacenet_aoi,
 )
+
+DEFAULT_PERSISTENT_WORKERS = False
+DEFAULT_PREFETCH_FACTOR: int | None = None
+DEFAULT_COMPILE = False
+DEFAULT_COMPILE_MODE = "default"
+DEFAULT_CHANNELS_LAST = False
+VALID_COMPILE_MODES = frozenset({"default", "reduce-overhead", "max-autotune"})
+
+
+class PrecisionMode(StrEnum):
+    """Supported numeric precision modes for training forward/loss computation."""
+
+    FP32 = "fp32"
+    BF16 = "bf16"
+    FP16 = "fp16"
+
+
+DEFAULT_PRECISION = PrecisionMode.FP32
 
 
 class ExperimentSettings(TypedDict):
@@ -34,6 +53,8 @@ class DatasetSettings(TypedDict):
     image_scale: float
     batch_size: int
     num_workers: int
+    persistent_workers: NotRequired[bool]
+    prefetch_factor: NotRequired[int]
     augment: NotRequired[bool]
     block_size_m: NotRequired[float]
     aois: NotRequired[list[str]]
@@ -51,6 +72,10 @@ class TrainingSettings(TypedDict):
     positive_weight: float
     threshold: float
     checkpoint_interval: int
+    precision: NotRequired[str]
+    compile: NotRequired[bool]
+    compile_mode: NotRequired[str]
+    channels_last: NotRequired[bool]
 
 
 class ExperimentConfig(TypedDict):
@@ -120,6 +145,14 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
     dataset["num_workers"] = _require_integer(
         dataset.get("num_workers"), "dataset.num_workers"
     )
+    if "persistent_workers" in dataset and not isinstance(
+        dataset["persistent_workers"], bool
+    ):
+        raise TypeError("dataset.persistent_workers must be a boolean")
+    if "prefetch_factor" in dataset:
+        dataset["prefetch_factor"] = _require_integer(
+            dataset["prefetch_factor"], "dataset.prefetch_factor"
+        )
     if "augment" in dataset and not isinstance(dataset["augment"], bool):
         raise TypeError("dataset.augment must be a boolean")
     if "block_size_m" in dataset:
@@ -159,6 +192,18 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
     training["checkpoint_interval"] = _require_integer(
         training.get("checkpoint_interval"), "training.checkpoint_interval"
     )
+    if "precision" in training:
+        training["precision"] = _require_string(
+            training["precision"], "training.precision"
+        )
+    if "compile" in training and not isinstance(training["compile"], bool):
+        raise TypeError("training.compile must be a boolean")
+    if "compile_mode" in training:
+        training["compile_mode"] = _require_string(
+            training["compile_mode"], "training.compile_mode"
+        )
+    if "channels_last" in training and not isinstance(training["channels_last"], bool):
+        raise TypeError("training.channels_last must be a boolean")
 
     config.update(
         experiment=experiment,
@@ -250,6 +295,15 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("dataset.batch_size must be positive")
     if dataset["num_workers"] < 0:
         raise ValueError("dataset.num_workers must be non-negative")
+    if dataset.get("persistent_workers", DEFAULT_PERSISTENT_WORKERS) and (
+        dataset["num_workers"] == 0
+    ):
+        raise ValueError("dataset.persistent_workers requires dataset.num_workers > 0")
+    if "prefetch_factor" in dataset:
+        if dataset["prefetch_factor"] < 1:
+            raise ValueError("dataset.prefetch_factor must be positive")
+        if dataset["num_workers"] == 0:
+            raise ValueError("dataset.prefetch_factor requires dataset.num_workers > 0")
     if training["epochs"] < 1:
         raise ValueError("training.epochs must be positive")
     if training.get("optimizer") != "adamw":
@@ -267,6 +321,17 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
     threshold = training["threshold"]
     if not 0 <= threshold <= 1:
         raise ValueError("training.threshold must be between zero and one")
+    if "precision" in training:
+        try:
+            PrecisionMode(training["precision"])
+        except ValueError as error:
+            valid = ", ".join(member.value for member in PrecisionMode)
+            raise ValueError(f"training.precision must be one of: {valid}") from error
+    if "compile_mode" in training and (
+        training["compile_mode"] not in VALID_COMPILE_MODES
+    ):
+        valid_modes = ", ".join(sorted(VALID_COMPILE_MODES))
+        raise ValueError(f"training.compile_mode must be one of: {valid_modes}")
 
 
 def validate_spatial_split_matches_manifest(
