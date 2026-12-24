@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -127,8 +128,11 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
     """
     if settings.base_channels < 1:
         raise InferenceError("base_channels must be at least one")
-    if settings.in_channels < 1:
-        raise InferenceError("in_channels must be at least one")
+    if settings.in_channels != DEFAULT_IN_CHANNELS:
+        raise InferenceError(
+            f"Inference currently requires {DEFAULT_IN_CHANNELS}-band RGB inputs; "
+            f"received in_channels={settings.in_channels}"
+        )
     if len(settings.band_order) != settings.in_channels:
         raise InferenceError(
             f"band_order length ({len(settings.band_order)}) must match "
@@ -138,16 +142,16 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
         raise InferenceError("band_order indices must be 1-based positive integers")
     if len(set(settings.band_order)) != len(settings.band_order):
         raise InferenceError("band_order indices must be distinct")
-    if settings.image_scale <= 0.0:
-        raise InferenceError("image_scale must be positive")
-    if not 0.0 <= settings.threshold <= 1.0:
-        raise InferenceError("threshold must lie between 0.0 and 1.0")
+    if not math.isfinite(settings.image_scale) or settings.image_scale <= 0.0:
+        raise InferenceError("image_scale must be a finite positive number")
+    if not math.isfinite(settings.threshold) or not 0.0 <= settings.threshold <= 1.0:
+        raise InferenceError("threshold must be finite and lie between 0.0 and 1.0")
     if settings.tile_size < MIN_WINDOW_SIZE:
         raise InferenceError(f"tile_size must be at least {MIN_WINDOW_SIZE} pixels")
     if settings.overlap < 0 or settings.overlap >= settings.tile_size:
         raise InferenceError("overlap must satisfy 0 <= overlap < tile_size")
-    if settings.min_area_m2 < 0.0:
-        raise InferenceError("min_area_m2 must be non-negative")
+    if not math.isfinite(settings.min_area_m2) or settings.min_area_m2 < 0.0:
+        raise InferenceError("min_area_m2 must be a finite non-negative number")
 
 
 def inference_settings_to_bundle_dict(

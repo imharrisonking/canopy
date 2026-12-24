@@ -33,6 +33,7 @@ from canopy.inference.config import (
     InferenceError,
     InferenceSettings,
     ModelArchitecture,
+    validate_inference_settings,
 )
 from canopy.inference.predictor import FootprintPredictor, predict_geotiff
 from canopy.inference.tiling import build_blend_weights, compute_window_starts
@@ -473,3 +474,141 @@ def test_strict_input_validation_and_missing_inference_extra(
     )
     assert args.handler(args) == 2
     assert "uv sync --locked --extra inference" in capsys.readouterr().err
+
+
+def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
+    """Reject NaN/inf numeric settings and non-3-band channel contracts."""
+    base = InferenceSettings(
+        architecture=ModelArchitecture.UNET,
+        base_channels=4,
+        in_channels=3,
+        band_order=(1, 2, 3),
+        image_scale=2047.0,
+        threshold=0.5,
+    )
+    validate_inference_settings(base)
+
+    for bad_scale in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0):
+        with pytest.raises(InferenceError, match="image_scale"):
+            validate_inference_settings(
+                InferenceSettings(
+                    architecture=base.architecture,
+                    base_channels=base.base_channels,
+                    in_channels=3,
+                    band_order=(1, 2, 3),
+                    image_scale=bad_scale,
+                    threshold=0.5,
+                )
+            )
+
+    for bad_threshold in (float("nan"), float("inf"), -0.1, 1.1):
+        with pytest.raises(InferenceError, match="threshold"):
+            validate_inference_settings(
+                InferenceSettings(
+                    architecture=base.architecture,
+                    base_channels=base.base_channels,
+                    in_channels=3,
+                    band_order=(1, 2, 3),
+                    image_scale=2047.0,
+                    threshold=bad_threshold,
+                )
+            )
+
+    for bad_area in (float("nan"), float("inf"), -5.0):
+        with pytest.raises(InferenceError, match="min_area_m2"):
+            validate_inference_settings(
+                InferenceSettings(
+                    architecture=base.architecture,
+                    base_channels=base.base_channels,
+                    in_channels=3,
+                    band_order=(1, 2, 3),
+                    image_scale=2047.0,
+                    threshold=0.5,
+                    min_area_m2=bad_area,
+                )
+            )
+
+    with pytest.raises(InferenceError, match="3-band RGB"):
+        validate_inference_settings(
+            InferenceSettings(
+                architecture=base.architecture,
+                base_channels=base.base_channels,
+                in_channels=4,
+                band_order=(1, 2, 3, 4),
+                image_scale=2047.0,
+                threshold=0.5,
+            )
+        )
+
+
+def test_web_mercator_area_uses_local_utm_and_rerun_clears_stale_probabilities(
+    tmp_path: Path,
+) -> None:
+    """Measure EPSG:3857 roofs in local UTM and remove stale probabilities on rerun."""
+    from rasterio.warp import transform as warp_coords
+
+    # Place a 20x20 pixel patch in EPSG:3857 near Paris (48.8566 N, 2.3522 E).
+    # At 48.8566 N, 1 Web Mercator metre is cos(48.8566 deg) ~= 0.65795 ground metres,
+    # so 20x20 map metres corresponds to ~173 m^2 on the ground, NOT 400 m^2.
+    xs, ys = warp_coords("EPSG:4326", "EPSG:3857", [2.3522], [48.8566])
+    origin_x, origin_y = float(xs[0]), float(ys[0])
+    crs_3857 = CRS.from_epsg(3857)
+    transform = from_origin(origin_x, origin_y, 1.0, 1.0)
+
+    data = np.full((3, 64, 64), 200, dtype=np.uint16)
+    data[:, 20:40, 20:40] = 1800
+    image_path = tmp_path / "paris-3857.tif"
+    with rasterio.open(
+        image_path,
+        "w",
+        driver="GTiff",
+        height=64,
+        width=64,
+        count=3,
+        dtype="uint16",
+        crs=crs_3857,
+        transform=transform,
+    ) as dst:
+        dst.write(data)
+
+    marker = tmp_path / "synthetic-bright-model"
+    marker.mkdir()
+    settings = InferenceSettings(
+        architecture=ModelArchitecture.UNET,
+        base_channels=4,
+        in_channels=3,
+        band_order=(1, 2, 3),
+        image_scale=2047.0,
+        threshold=0.5,
+        tile_size=64,
+        overlap=0,
+        min_area_m2=0.0,
+    )
+    adapter = _SyntheticBrightAdapter(settings)
+    out_dir = tmp_path / "shared-out"
+
+    first = predict_geotiff(
+        image_path,
+        marker,
+        out_dir,
+        device="cpu",
+        save_probabilities=True,
+        adapters=(adapter,),
+    )
+    assert first.source_crs == "EPSG:3857"
+    assert first.metric_crs == "EPSG:32631"
+    assert first.feature_count == 1
+    assert 160.0 < first.total_building_area_m2 < 185.0
+    assert (out_dir / "probabilities.tif").is_file()
+
+    # Re-running into the same output_dir without save_probabilities removes the stale file.
+    second = predict_geotiff(
+        image_path,
+        marker,
+        out_dir,
+        device="cpu",
+        save_probabilities=False,
+        adapters=(adapter,),
+    )
+    assert second.probabilities_path is None
+    assert not (out_dir / "probabilities.tif").exists()

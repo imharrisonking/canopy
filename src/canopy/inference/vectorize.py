@@ -11,12 +11,15 @@ from affine import Affine
 from numpy.typing import NDArray
 from rasterio.crs import CRS
 from rasterio.features import rasterize, shapes
-from rasterio.warp import transform_geom
+from rasterio.warp import transform_bounds, transform_geom
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 
-from canopy.data.spacenet_splits import derive_metric_crs
-from canopy.inference.config import MASK_BUILDING_VALUE, OUTPUT_GEOJSON_CRS
+from canopy.inference.config import (
+    MASK_BUILDING_VALUE,
+    OUTPUT_GEOJSON_CRS,
+    InferenceError,
+)
 
 GEOJSON_CRS_OBJ = CRS.from_string(OUTPUT_GEOJSON_CRS)
 
@@ -69,7 +72,7 @@ def polygonize_mask(
     """
     height, width = mask.shape
     bounds = rasterio.transform.array_bounds(height, width, transform)
-    metric_crs = derive_metric_crs(source_crs, bounds)
+    metric_crs = _derive_local_utm_crs(source_crs, bounds)
     inv_transform = ~transform
     same_metric_crs = source_crs == metric_crs
     same_geojson_crs = source_crs == GEOJSON_CRS_OBJ
@@ -135,6 +138,26 @@ def polygonize_mask(
         total_area_m2=total_area_m2,
         metric_crs=metric_crs,
     )
+
+
+def _derive_local_utm_crs(
+    source_crs: CRS, bounds: tuple[float, float, float, float]
+) -> CRS:
+    """Derive the local UTM CRS from raster bounds independently of ``source_crs``.
+
+    Always projecting into local UTM avoids severe areal distortion from
+    non-equal-area metre projections such as Web Mercator (``EPSG:3857``).
+    """
+    west, south, east, north = transform_bounds(source_crs, GEOJSON_CRS_OBJ, *bounds)
+    longitude = (west + east) / 2.0
+    latitude = (south + north) / 2.0
+    if not -80.0 <= latitude <= 84.0:
+        raise InferenceError(
+            f"Cannot derive local UTM area CRS for latitude {latitude:g}"
+        )
+    zone = min(60, max(1, math.floor((longitude + 180.0) / 6.0) + 1))
+    epsg = (32600 if latitude >= 0.0 else 32700) + zone
+    return CRS.from_epsg(epsg)
 
 
 def _ring_area(ring: object) -> float:

@@ -192,9 +192,10 @@ class FootprintPredictor:
             nodata=MASK_NODATA_VALUE,
         )
 
+        probabilities_candidate = resolved_out / PROBABILITIES_FILENAME
         probabilities_path: Path | None = None
         if save_probabilities:
-            probabilities_path = resolved_out / PROBABILITIES_FILENAME
+            probabilities_path = probabilities_candidate
             _write_geotiff(
                 prediction.probabilities,
                 probabilities_path,
@@ -202,6 +203,8 @@ class FootprintPredictor:
                 transform=prediction.transform,
                 nodata=float("nan"),
             )
+        elif probabilities_candidate.exists():
+            probabilities_candidate.unlink()
 
         vectorized = polygonize_mask(
             prediction.mask,
