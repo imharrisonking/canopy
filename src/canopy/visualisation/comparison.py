@@ -96,7 +96,7 @@ def render_model_comparison_grid(
     figure, axes = plt.subplots(
         rows,
         columns,
-        figsize=(3.8 * columns, 3.9 * rows + 0.8),
+        figsize=(3.8 * columns, 4.35 * rows + 0.9),
         squeeze=False,
     )
     for axis in axes.flat:
@@ -149,9 +149,9 @@ def render_model_comparison_grid(
     figure.suptitle(
         f"{title}\nError overlay: green = TP, red = FP, blue = FN",
         fontsize=12,
-        y=0.995,
+        y=0.992,
     )
-    figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.965))
+    figure.tight_layout(rect=(0.0, 0.0, 1.0, 0.955), h_pad=1.6, w_pad=0.6)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     save_kwargs: dict[str, object] = {"dpi": FIGURE_DPI, "facecolor": "white"}
     if output_path.suffix.lower() in {".jpg", ".jpeg"}:
@@ -244,11 +244,11 @@ def render_comparison_summary_chart(
 
     ax_quality.set_xticks(x)
     ax_quality.set_xticklabels(labels, fontsize=9.5)
-    ax_quality.set_ylim(0.0, 1.05)
+    ax_quality.set_ylim(0.0, 1.15)
     ax_quality.set_ylabel("Score (micro over observed pixels)")
     ax_quality.set_title("Held-out segmentation quality")
     ax_quality.grid(axis="y", linestyle="--", alpha=0.35)
-    ax_quality.legend(loc="upper right", ncol=2, fontsize=8.5)
+    ax_quality.legend(loc="upper left", ncol=4, fontsize=8.5, frameon=True)
 
     latencies = [
         float(row["inference_benchmark"]["median_ms_per_tile"])  # type: ignore[index]
