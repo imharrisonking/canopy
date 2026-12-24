@@ -16,6 +16,12 @@ from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
 from canopy.data.spacenet_tiles import RawDataSource
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+)
 from workflows.backends.protocol import BackendType, DeviceType
 from workflows.config import (
     DEFAULT_PREPARED_DIR,
@@ -26,6 +32,7 @@ from workflows.config import (
     resolve_experiment_config_path,
 )
 from workflows.runner import (
+    benchmark_workflow,
     download_raw_workflow,
     evaluate_test_workflow,
     launch_detached_modal_pipeline,
@@ -221,6 +228,45 @@ def _handle_sync(args: argparse.Namespace) -> int:
         f"Synced Modal run {result.run_id} "
         f"(best_epoch={result.best_epoch}, val_iou={result.best_validation_iou:.4f}) "
         f"-> {result.local_run_dir}"
+    )
+    return 0
+
+
+def _handle_benchmark(args: argparse.Namespace) -> int:
+    result = benchmark_workflow(
+        args.experiment,
+        backend=BackendType(args.backend) if args.backend is not None else None,
+        device=DeviceType(args.device) if args.device is not None else None,
+        dataset_name=args.dataset_name,
+        aois=tuple(args.aoi) if args.aoi else None,
+        raw_source=(
+            RawDataSource(args.raw_source) if args.raw_source is not None else None
+        ),
+        raw_dir=Path(args.raw_dir),
+        prepared_dir=Path(args.prepared_dir),
+        runs_dir=Path(args.runs_dir),
+        volume_name=args.volume_name,
+        validation_fraction=args.validation_fraction,
+        test_fraction=args.test_fraction,
+        seed=args.seed,
+        max_tiles=args.max_tiles,
+        reuse_existing=not args.no_reuse_existing,
+        run_id=args.run_id,
+        warmup_steps=args.warmup_steps,
+        measure_steps=args.measure_steps,
+        measure_tiles=args.measure_tiles,
+        repeats=args.repeats,
+        phase_steps=args.phase_steps,
+        enable_profiler=not bool(args.no_profiler),
+        allow_heavy_local=args.allow_heavy_local,
+    )
+    print(
+        f"Benchmark {result.benchmark_id} ({result.backend.value}): "
+        f"median={result.median_tiles_per_second:.2f} tiles/s, "
+        f"{result.median_ms_per_step:.2f} ms/step, "
+        f"peak={result.max_peak_allocated_mib:.1f} MiB alloc / "
+        f"{result.max_peak_reserved_mib:.1f} MiB reserved -> "
+        f"{result.local_benchmark_dir}"
     )
     return 0
 
@@ -443,6 +489,120 @@ def build_parser() -> argparse.ArgumentParser:
         help="Modal Volume name containing the completed run.",
     )
     sync_parser.set_defaults(handler=_handle_sync)
+
+    bench_parser = subparsers.add_parser(
+        "benchmark",
+        help="Profile and benchmark steady-state training on local or Modal compute.",
+    )
+    bench_parser.add_argument(
+        "experiment",
+        help="Experiment name, TOML filename, or path.",
+    )
+    _add_backend_arguments(bench_parser)
+    bench_parser.add_argument(
+        "--raw-dir",
+        default=DEFAULT_RAW_DIR,
+        help="Local root directory containing raw SpaceNet 2 AOI folders.",
+    )
+    bench_parser.add_argument(
+        "--prepared-dir",
+        default=DEFAULT_PREPARED_DIR,
+        help="Local root directory for prepared snapshots or Modal summaries.",
+    )
+    bench_parser.add_argument(
+        "--runs-dir",
+        default=str(DEFAULT_RUNS_DIR),
+        help="Local parent directory for saved or downloaded benchmark outputs.",
+    )
+    bench_parser.add_argument(
+        "--dataset-name",
+        default=None,
+        help="Optional logical dataset snapshot name override.",
+    )
+    bench_parser.add_argument(
+        "--aoi",
+        action="append",
+        default=None,
+        help="Optional SpaceNet 2 AOI override (repeatable or comma-separated).",
+    )
+    bench_parser.add_argument(
+        "--raw-source",
+        choices=[item.value for item in RawDataSource],
+        default=None,
+        help="Raw source override (spacenet-s3 or smoke-fixture).",
+    )
+    bench_parser.add_argument(
+        "--validation-fraction",
+        type=float,
+        default=DEFAULT_VALIDATION_FRACTION,
+        help="Fraction of spatial blocks assigned to validation.",
+    )
+    bench_parser.add_argument(
+        "--test-fraction",
+        type=float,
+        default=DEFAULT_TEST_FRACTION,
+        help="Fraction of spatial blocks assigned to the held-out test split.",
+    )
+    bench_parser.add_argument(
+        "--seed",
+        type=int,
+        default=DEFAULT_SEED,
+        help="Deterministic seed for spatial block splitting.",
+    )
+    bench_parser.add_argument(
+        "--max-tiles",
+        type=int,
+        default=None,
+        help="Optional stratified tile cap override.",
+    )
+    bench_parser.add_argument(
+        "--no-reuse-existing",
+        action="store_true",
+        default=False,
+        help="Rebuild the prepared snapshot instead of reusing an existing one.",
+    )
+    bench_parser.add_argument(
+        "--run-id",
+        default=None,
+        help="Optional stable Modal benchmark invocation ID.",
+    )
+    bench_parser.add_argument(
+        "--warmup-steps",
+        type=int,
+        default=DEFAULT_BENCHMARK_WARMUP_STEPS,
+        help="Unmeasured warm-up training steps before steady-state repeats.",
+    )
+    bench_parser.add_argument(
+        "--measure-steps",
+        type=int,
+        default=DEFAULT_BENCHMARK_MEASURE_STEPS,
+        help="Steps per steady-state repeat when --measure-tiles is not set.",
+    )
+    bench_parser.add_argument(
+        "--measure-tiles",
+        type=int,
+        default=None,
+        help="Optional target tile count per repeat (overrides --measure-steps).",
+    )
+    bench_parser.add_argument(
+        "--repeats",
+        type=int,
+        default=DEFAULT_BENCHMARK_REPEATS,
+        help="Number of repeated steady-state timing measurements.",
+    )
+    bench_parser.add_argument(
+        "--phase-steps",
+        type=int,
+        default=DEFAULT_BENCHMARK_PHASE_STEPS,
+        help="Number of synchronized steps used for phase attribution.",
+    )
+    bench_parser.add_argument(
+        "--no-profiler",
+        action="store_true",
+        default=False,
+        help="Skip the torch.profiler operator summary and trace pass.",
+    )
+    bench_parser.set_defaults(handler=_handle_benchmark)
 
     return parser
 

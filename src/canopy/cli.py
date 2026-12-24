@@ -31,6 +31,16 @@ from canopy.inference.config import (
     DEFAULT_TILE_SIZE,
 )
 from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+    DEFAULT_BENCHMARKS_DIR,
+    DEFAULT_PROFILER_ACTIVE_STEPS,
+    DEFAULT_PROFILER_WAIT_STEPS,
+    DEFAULT_PROFILER_WARMUP_STEPS,
+)
 
 DEFAULT_RAW_DIR = Path("data/raw")
 DEFAULT_PREPARED_DIR = Path("data/prepared")
@@ -77,6 +87,66 @@ def _train(args: argparse.Namespace) -> int:
     print(f"Resume checkpoint: {run_dir / 'latest_checkpoint.pt'}")
     print(f"History: {run_dir / 'history.jsonl'}")
     print(f"Training curves: {run_dir / 'training-curves.png'}")
+    return 0
+
+
+def _benchmark(args: argparse.Namespace) -> int:
+    """Profile and benchmark steady-state single-device U-Net training.
+
+    Args:
+        args: Parsed manifest, config, device, repeat, and profiler options.
+
+    Returns:
+        The process status code: zero on success and two on workflow failure.
+    """
+    try:
+        from canopy.training.benchmark import benchmark_training
+    except ModuleNotFoundError as error:
+        if error.name == "torch":
+            print(
+                "canopy: training dependencies are not installed; run "
+                "`uv sync --locked --extra training`",
+                file=sys.stderr,
+            )
+            return 2
+        raise
+
+    try:
+        benchmark_dir = benchmark_training(
+            manifest_path=args.manifest,
+            config_path=args.config,
+            device_name=args.device,
+            output_dir=args.output_dir,
+            warmup_steps=args.warmup_steps,
+            measure_steps=args.measure_steps,
+            measure_tiles=args.measure_tiles,
+            repeats=args.repeats,
+            phase_steps=args.phase_steps,
+            enable_profiler=not bool(args.no_profiler),
+            profiler_wait_steps=args.profiler_wait_steps,
+            profiler_warmup_steps=args.profiler_warmup_steps,
+            profiler_active_steps=args.profiler_active_steps,
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+        )
+    except (OSError, TypeError, ValueError, RuntimeError) as error:
+        print(f"canopy: {error}", file=sys.stderr)
+        return 2
+
+    report = json.loads((benchmark_dir / "benchmark.json").read_text(encoding="utf-8"))
+    steady = report["steady_state"]
+    print(f"Benchmark directory: {benchmark_dir}")
+    print(
+        f"Steady-state throughput: median={steady['median_tiles_per_second']:.2f} "
+        f"tiles/s (mean={steady['mean_tiles_per_second']:.2f} +/- "
+        f"{steady['std_tiles_per_second']:.2f}, "
+        f"median={steady['median_ms_per_step']:.2f} ms/step)"
+    )
+    print(
+        f"Peak CUDA memory: steady={steady['max_peak_allocated_mib']:.1f} MiB alloc / "
+        f"{steady['max_peak_reserved_mib']:.1f} MiB reserved"
+    )
+    print(f"Report: {benchmark_dir / 'benchmark.json'}")
+    print(f"Summary: {benchmark_dir / 'benchmark-summary.md'}")
     return 0
 
 
@@ -483,6 +553,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="bypass the local host resource guard for heavy CPU training",
     )
     train.set_defaults(handler=_train)
+
+    benchmark = subcommands.add_parser(
+        "benchmark",
+        help="profile and benchmark steady-state single-device U-Net training",
+    )
+    benchmark.add_argument("--manifest", type=Path, required=True)
+    benchmark.add_argument("--config", type=Path, required=True)
+    benchmark.add_argument("--device", required=True, choices=("cpu", "mps", "cuda"))
+    benchmark.add_argument("--output-dir", type=Path, default=DEFAULT_BENCHMARKS_DIR)
+    benchmark.add_argument(
+        "--warmup-steps", type=int, default=DEFAULT_BENCHMARK_WARMUP_STEPS
+    )
+    benchmark.add_argument(
+        "--measure-steps", type=int, default=DEFAULT_BENCHMARK_MEASURE_STEPS
+    )
+    benchmark.add_argument(
+        "--measure-tiles",
+        type=int,
+        help="target tile count per repeat (overrides --measure-steps to match across batch sizes)",
+    )
+    benchmark.add_argument("--repeats", type=int, default=DEFAULT_BENCHMARK_REPEATS)
+    benchmark.add_argument(
+        "--phase-steps", type=int, default=DEFAULT_BENCHMARK_PHASE_STEPS
+    )
+    benchmark.add_argument(
+        "--no-profiler",
+        action="store_true",
+        help="skip the torch.profiler operator trace pass",
+    )
+    benchmark.add_argument(
+        "--profiler-wait-steps", type=int, default=DEFAULT_PROFILER_WAIT_STEPS
+    )
+    benchmark.add_argument(
+        "--profiler-warmup-steps", type=int, default=DEFAULT_PROFILER_WARMUP_STEPS
+    )
+    benchmark.add_argument(
+        "--profiler-active-steps", type=int, default=DEFAULT_PROFILER_ACTIVE_STEPS
+    )
+    benchmark.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host resource guard for heavy CPU benchmarks",
+    )
+    benchmark.set_defaults(handler=_benchmark)
 
     evaluate = subcommands.add_parser(
         "evaluate", help="evaluate a saved model without retraining"

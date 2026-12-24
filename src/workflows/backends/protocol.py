@@ -11,6 +11,12 @@ from typing import Protocol
 from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
 from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+)
 
 
 class BackendType(StrEnum):
@@ -42,6 +48,7 @@ class ModalAction(StrEnum):
     PREPARE = "prepare"
     TRAIN = "train"
     EVALUATE = "evaluate"
+    BENCHMARK = "benchmark"
     PIPELINE = "pipeline"
 
 
@@ -205,6 +212,38 @@ class DetachedPipelineResult:
     backend: BackendType
 
 
+@dataclass(frozen=True)
+class BenchmarkResult:
+    """Summary of a completed profiling and steady-state benchmark run.
+
+    Attributes:
+        benchmark_id: Unique benchmark folder name.
+        experiment_name: Experiment name from the versioned TOML config.
+        snapshot_id: Content hash of the dataset snapshot benchmarked.
+        git_revision: Git commit recorded in ``benchmark.json``.
+        median_tiles_per_second: Median steady-state throughput across repeats.
+        median_ms_per_step: Median steady-state step latency in milliseconds.
+        max_peak_allocated_mib: Peak steady-state CUDA allocated memory in MiB.
+        max_peak_reserved_mib: Peak steady-state CUDA reserved memory in MiB.
+        local_benchmark_dir: Local directory containing downloaded or local
+            benchmark outputs.
+        execution_benchmark_path: Benchmark path in the backend's storage.
+        backend: Backend that executed the benchmark.
+    """
+
+    benchmark_id: str
+    experiment_name: str
+    snapshot_id: str
+    git_revision: str
+    median_tiles_per_second: float
+    median_ms_per_step: float
+    max_peak_allocated_mib: float
+    max_peak_reserved_mib: float
+    local_benchmark_dir: Path
+    execution_benchmark_path: str
+    backend: BackendType
+
+
 class ExecutionBackend(Protocol):
     """Provider-neutral compute contract composed by workflow runners."""
 
@@ -289,6 +328,21 @@ class ExecutionBackend(Protocol):
         Returns:
             Evaluation metrics and local artifact paths.
         """
+
+    def benchmark(
+        self,
+        staged_dataset: StagedDataset,
+        config_path: Path,
+        *,
+        run_id: str | None = None,
+        warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+        measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+        measure_tiles: int | None = None,
+        repeats: int = DEFAULT_BENCHMARK_REPEATS,
+        phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+        enable_profiler: bool = True,
+    ) -> BenchmarkResult:
+        """Profile and benchmark steady-state training on the compute backend."""
 
 
 def read_prepared_snapshot(
@@ -406,5 +460,31 @@ def read_evaluation_result(
         local_report_path=local_report_path,
         execution_report_path=execution_report_path,
         gallery_pages=gallery_pages,
+        backend=backend,
+    )
+
+
+def read_benchmark_result(
+    local_benchmark_dir: Path,
+    *,
+    execution_benchmark_path: str,
+    backend: BackendType,
+) -> BenchmarkResult:
+    """Build a typed ``BenchmarkResult`` from a saved ``benchmark.json`` report."""
+    report = json.loads(
+        (local_benchmark_dir / "benchmark.json").read_text(encoding="utf-8")
+    )
+    steady = report["steady_state"]
+    return BenchmarkResult(
+        benchmark_id=str(report["benchmark_id"]),
+        experiment_name=str(report["experiment"]),
+        snapshot_id=str(report["dataset"]["snapshot_id"]),
+        git_revision=str(report["git_revision"]),
+        median_tiles_per_second=float(steady["median_tiles_per_second"]),
+        median_ms_per_step=float(steady["median_ms_per_step"]),
+        max_peak_allocated_mib=float(steady["max_peak_allocated_mib"]),
+        max_peak_reserved_mib=float(steady["max_peak_reserved_mib"]),
+        local_benchmark_dir=local_benchmark_dir,
+        execution_benchmark_path=execution_benchmark_path,
         backend=backend,
     )

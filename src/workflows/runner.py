@@ -15,10 +15,17 @@ from canopy.data.spacenet2 import (
 from canopy.data.spacenet_download import DEFAULT_DOWNLOAD_CONCURRENCY
 from canopy.data.spacenet_tiles import RawDataSource, SpaceNetAOI, parse_spacenet_aoi
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.training.benchmark_policy import (
+    DEFAULT_BENCHMARK_MEASURE_STEPS,
+    DEFAULT_BENCHMARK_PHASE_STEPS,
+    DEFAULT_BENCHMARK_REPEATS,
+    DEFAULT_BENCHMARK_WARMUP_STEPS,
+)
 from canopy.training.config import load_experiment_config
 from workflows.backends.local import LocalBackend
 from workflows.backends.protocol import (
     BackendType,
+    BenchmarkResult,
     DetachedPipelineResult,
     DeviceType,
     EvaluationResult,
@@ -431,3 +438,78 @@ def sync_modal_run(
     """Download a completed Modal run directory into local ``runs/``."""
     modal_backend = _create_modal_backend(runs_dir=runs_dir, volume_name=volume_name)
     return modal_backend.sync_run(remote_run_path)
+
+
+def benchmark_workflow(
+    experiment: str,
+    *,
+    backend: BackendType | None = None,
+    device: DeviceType | None = None,
+    dataset_name: str | None = None,
+    aois: tuple[str, ...] | None = None,
+    raw_source: RawDataSource | None = None,
+    raw_dir: Path = Path(DEFAULT_RAW_DIR),
+    prepared_dir: Path = Path(DEFAULT_PREPARED_DIR),
+    runs_dir: Path = DEFAULT_RUNS_DIR,
+    volume_name: str = DEFAULT_VOLUME_NAME,
+    validation_fraction: float = DEFAULT_VALIDATION_FRACTION,
+    test_fraction: float = DEFAULT_TEST_FRACTION,
+    seed: int = DEFAULT_SEED,
+    max_tiles: int | None = None,
+    reuse_existing: bool = True,
+    run_id: str | None = None,
+    warmup_steps: int = DEFAULT_BENCHMARK_WARMUP_STEPS,
+    measure_steps: int = DEFAULT_BENCHMARK_MEASURE_STEPS,
+    measure_tiles: int | None = None,
+    repeats: int = DEFAULT_BENCHMARK_REPEATS,
+    phase_steps: int = DEFAULT_BENCHMARK_PHASE_STEPS,
+    enable_profiler: bool = True,
+    allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL,
+) -> BenchmarkResult:
+    """Prepare/reuse a snapshot, stage it, and run steady-state training benchmarks."""
+    config_path = resolve_experiment_config_path(experiment)
+    settings = load_workflow_experiment_settings(config_path)
+    experiment_config = load_experiment_config(config_path)
+
+    selected_backend = backend or settings.backend
+    selected_device = device or settings.device
+    resolved_dataset_name = dataset_name or settings.dataset_name or config_path.stem
+    resolved_aois = _resolve_aois(aois, settings.aois)
+    resolved_source = raw_source or settings.raw_source
+    resolved_max_tiles = max_tiles if max_tiles is not None else settings.max_tiles
+    block_size_m = float(
+        experiment_config["dataset"].get("block_size_m", DEFAULT_BLOCK_SIZE_M)
+    )
+
+    executor = create_backend(
+        backend=selected_backend,
+        device=selected_device,
+        runs_dir=runs_dir,
+        volume_name=volume_name,
+        allow_heavy_local=allow_heavy_local,
+    )
+    snapshot = executor.prepare_dataset(
+        dataset_name=resolved_dataset_name,
+        aois=resolved_aois,
+        raw_source=resolved_source,
+        raw_dir=raw_dir,
+        prepared_dir=prepared_dir,
+        block_size_m=block_size_m,
+        validation_fraction=validation_fraction,
+        test_fraction=test_fraction,
+        seed=seed,
+        max_tiles=resolved_max_tiles,
+        reuse_existing=reuse_existing,
+    )
+    staged = executor.stage_dataset(snapshot.manifest_path, snapshot.dataset_name)
+    return executor.benchmark(
+        staged,
+        config_path,
+        run_id=run_id,
+        warmup_steps=warmup_steps,
+        measure_steps=measure_steps,
+        measure_tiles=measure_tiles,
+        repeats=repeats,
+        phase_steps=phase_steps,
+        enable_profiler=enable_profiler,
+    )
