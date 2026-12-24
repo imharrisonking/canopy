@@ -1,21 +1,21 @@
-# Building Canopy: SpaceNet 2 Data Prep, Modal GPU Training, and Lightweight Workflows
+# Building Canopy: End-to-End Rooftop Segmentation (Data Prep, Modal GPU Training, and Local Inference)
 
 Canopy starts with a concrete geospatial ML question: **given high-resolution RGB satellite imagery, can we segment building footprints accurately enough to estimate area-based solar PV potential downstream?**
 
-Rather than jumping straight to model tuning in ad-hoc notebooks, we spent the first four releases (`v0.1.0` through `v0.4.0`, plus follow-up workflow hardening) building a reproducible, cloud-ready foundation:
+Before scaling up to multi-city datasets or tuning heavier model architectures, we set out to complete **one full, reproducible end-to-end pass** through the CLI — from raw SpaceNet 2 satellite imagery all the way to georeferenced building footprint polygons produced offline on a local CPU:
 
 1. **Provider-neutral geospatial & ML core** (`src/canopy/`) with zero workflow or cloud dependencies.
 2. **Hashed SpaceNet 2 snapshots** with exact pixel-grid alignment and 1 km density-stratified spatial splits.
-3. **A reproducible PyTorch U-Net baseline** verified on both local CPU smoke tests and a Modal NVIDIA A10 GPU.
-4. **Host resource guards & a lightweight `canopy-workflow` CLI** (`src/workflows/`) with CPU-only Modal data-preparation workers and detached end-to-end Modal pipelines so constrained development machines never crash or store multi-gigabyte archives locally.
+3. **A reproducible PyTorch U-Net baseline** trained and evaluated on a Modal NVIDIA A10 GPU via the lightweight `canopy-workflow` CLI (`src/workflows/`), with host resource guards and detached cloud pipelines so constrained development machines never crash or store multi-gigabyte archives locally.
+4. **Offline tiled GeoTIFF inference** (`canopy export-bundle` + `canopy infer`) loading portable `safetensors` bundles or raw run directories through a clean adapter interface and outputting georeferenced masks, RFC 7946 GeoJSON footprints, and quick-look overlays on CPU with no cloud credentials.
 
-This tutorial walks through how those pieces fit together, why we made each design choice, and what the actual data previews and baseline results look like.
+This tutorial walks through how those four stages connect, why we made each design choice, and what the actual data previews, baseline metrics, and local inference outputs look like.
 
 ---
 
 ## Architecture at a Glance
 
-A core design rule in Canopy is keeping **geospatial/ML logic** completely separate from **workflow invocation and cloud compute**. The same core functions run locally on CPU for CI smoke tests and remotely on Modal for full-AOI data prep and GPU training.
+A core design rule in Canopy is keeping **geospatial/ML logic** completely separate from **workflow invocation and cloud compute**. The same core functions run locally on CPU for CI smoke tests and offline GeoTIFF inference, and remotely on Modal for full-AOI data prep and GPU training.
 
 ```mermaid
 flowchart LR
@@ -26,9 +26,12 @@ flowchart LR
     vol --> train["GPU Modal Worker (A10 · train_remote)"]
     train --> eval["Validation Evaluation (metrics & gallery)"]
     eval -. "freeze checkpoint" .-> test["Manual Held-Out Test (evaluate-test --run)"]
+    train -. "canopy-workflow sync" .-> bundle["Portable Bundle (canopy export-bundle)"]
+    bundle --> infer["Local CPU/GPU Inference (canopy infer)"]
+    infer --> outputs["mask.tif + footprints.geojson + quicklook-overlay.png"]
 ```
 
-Under the hood, the `canopy-workflow` CLI and its runner do not care whether an experiment runs on a local laptop or Modal — they talk to a typed `ExecutionBackend` protocol (`LocalBackend` vs `ModalBackend`) composed by a single factory (`create_backend`):
+Under the hood, the `canopy-workflow` CLI and its runner do not care whether training runs on a local laptop or Modal — they talk to a typed `ExecutionBackend` protocol (`LocalBackend` vs `ModalBackend`) composed by a single factory (`create_backend`):
 
 ```mermaid
 flowchart TD
@@ -36,7 +39,7 @@ flowchart TD
     runner --> proto["ExecutionBackend Protocol"]
     proto --> local["LocalBackend (CPU / MPS / CUDA)"]
     proto --> modal["ModalBackend (Volume + CPU & A10 GPU workers)"]
-    local --> core["canopy core (data, models, training, evaluation)"]
+    local --> core["canopy core (data, models, training, evaluation, inference)"]
     modal --> core
 ```
 
@@ -75,7 +78,7 @@ A practical snag showed up as soon as we switched to a lightweight development b
 
 We solved this in two complementary layers:
 
-1. **Preflight host resource guards (`src/canopy/resources.py`):** Before copying rasters, allocating a PyTorch model on CPU, or downloading multi-gigabyte archives, Canopy inspects available RAM, CPU count, and free disk space using Python standard-library primitives. Small 4-tile smoke checks (`spacenet2-unet-smoke.toml`) and GPU/MPS runs always proceed; heavy local CPU workloads fail fast unless explicitly overridden with `--allow-heavy-local`.
+1. **Preflight host resource guards (`src/canopy/resources.py`):** Before copying rasters, allocating a PyTorch model on CPU, or downloading multi-gigabyte archives, Canopy inspects available RAM, CPU count, and free disk space using Python standard-library primitives. Small 4-tile smoke checks (`spacenet2-unet-smoke.toml`), single-tile CPU inference (up to 4M pixels), and GPU/MPS runs always proceed; heavy local CPU workloads fail fast unless explicitly overridden with `--allow-heavy-local`.
 2. **Scalable `asyncio` S3 downloader + CPU-only Modal data preparation:** SpaceNet 2's `PS-RGB/` and `geojson_buildings/` folders are publicly readable over HTTPS on `spacenet-dataset.s3.amazonaws.com` (no AWS credentials or `awscli` required). We built an `asyncio` downloader using a keep-alive `HTTPSConnection` pool, exact byte-size verification, unique per-attempt temp files, and exponential-backoff retries.
 
 When an experiment TOML sets `[compute].backend = "modal"`, both raw download and snapshot preparation execute remotely on a **CPU-only Modal container** against the persistent `canopy-spacenet` Volume — pulling only the lightweight `manifest.json` (`136 KiB`) and `previews/` back locally (or running the entire `prepare → train → validation` pipeline detached on Modal with `--detach` and pulling finished runs later with `canopy-workflow sync`):
@@ -136,7 +139,47 @@ Looking closely at the error overlays highlights both what already works and wha
 
 ---
 
-## Running This Workflow Yourself
+## Step 4: Exporting a Portable Bundle and Running Offline Tiled GeoTIFF Inference
+
+Training a model in the cloud is only half the story — downstream geospatial users need to point Canopy at any compatible RGB GeoTIFF on their own machine (without Modal credentials or training dependencies) and get back georeferenced masks and building footprint polygons.
+
+We built `src/canopy/inference/` behind a lightweight optional **`inference`** extra (`torch` + `safetensors`, with `training` depending on `canopy-geo[inference]`) using three core design choices:
+
+1. **Adapter pattern for model artifacts (`InferenceArtifactAdapter`):** `canopy infer` and `FootprintPredictor.from_artifact(...)` accept both raw Canopy training run directories (`runs/<run-id>/`) via `TrainingRunArtifactAdapter` and portable weights-only bundles (`model.safetensors` + versioned `inference-config.json` with SHA-256 digest verification) via `BundleArtifactAdapter`. `canopy export-bundle` converts any completed run into a portable 7.6 MB bundle ready for offline sharing.
+2. **Sliding-window tiling with raised-cosine overlap blending:** Real GeoTIFFs can be much larger (or smaller) than a `650 × 650` training tile. Canopy slides `tile_size × tile_size` windows with `overlap` pixels, keeps outer raster borders at full weight `1.0`, and blends internal seams smoothly with a 2D raised-cosine ramp so buildings crossing window boundaries merge cleanly with no block edges. Input band count, CRS presence, and `image_scale` normalization are validated strictly, and raster nodata (`dataset_mask() == 0`) stays `255` in `mask.tif` (and `NaN` in optional `probabilities.tif`).
+3. **Georeferenced raster + RFC 7946 GeoJSON vector outputs:** `mask.tif` stays on the input raster's exact CRS and affine grid for pixel-perfect GIS alignment, while `footprints.geojson` polygonizes `mask == 1`, computes metric `area_m2` in the local UTM zone (`EPSG:32631` for Paris) alongside `mean_probability` and `pixel_count`, filters tiny specks via `--min-area-m2`, and reprojects to standard `EPSG:4326`.
+
+```mermaid
+flowchart LR
+    artifact["Bundle (model.safetensors) or Run Dir"] --> adapter["InferenceArtifactAdapter"]
+    tif["Input 3-band GeoTIFF"] --> tile["Tiled Inference (raised-cosine overlap blend)"]
+    adapter --> tile
+    tile --> mask["mask.tif (source CRS · 0/1/255)"]
+    tile --> prob["probabilities.tif (optional float32)"]
+    tile --> vec["Polygonize + UTM area_m2 + min-area filter"]
+    vec --> geojson["footprints.geojson (RFC 7946 EPSG:4326)"]
+    mask --> png["quicklook-overlay.png (RGB + mask + outlines)"]
+```
+
+### Observed Local CPU Inference Results (`AOI_3_Paris` Baseline)
+
+After pulling the completed Paris baseline (`20261211T111516.687867Z-spacenet2-unet-baseline`, epoch 28) with `canopy-workflow sync` and exporting it to a 7.6 MB `safetensors` bundle, we ran `canopy infer --device cpu --min-area-m2 10` offline on our 2-vCPU Linux `x86_64` host:
+
+| Tile (`650 × 650` `PS-RGB`) | Windowing | Windows | Retained Polygons (`>= 10 m²`) | Total Building Area | End-to-End CPU Latency |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `AOI_3_Paris_img300` | `tile_size=650, overlap=64` | 1 | 23 | 6,900.7 m² | **6.84 s** |
+| `AOI_3_Paris_img1648` | `tile_size=650, overlap=64` | 1 | 23 | 5,620.3 m² | **7.60 s** |
+| `AOI_3_Paris_img1648` | `tile_size=320, overlap=64` | 9 | 23 | 5,532.8 m² | **8.30 s** |
+
+![Paris baseline quick-look inference overlay on AOI_3_Paris_img1648](images/paris-baseline-inference-quicklook.jpg)
+
+Notice two useful takeaways straight from the quick-look overlay and table:
+- **Seamless multi-window tiling:** Running `img1648` across 9 overlapping `320 × 320` windows detects the exact same **23 polygons** within 1.6% total area (`5,532.8 m²` vs `5,620.3 m²`) and zero visible seam lines.
+- **Clear visual cue for semantic merging:** Individual detached houses in the upper half of `img1648` trace cleanly into separate polygons, while closely spaced terraced houses in the lower-right block merge into connected polygons — confirming why pixel-area totals work well today while per-building counting will benefit from stronger models and boundary-aware targets later.
+
+---
+
+## Running This Full End-to-End Workflow Yourself
 
 ```sh
 # 1. Install dependencies & authenticate Modal
@@ -162,17 +205,29 @@ uv run --locked --extra workflows canopy-workflow sync runs/<run-id>
 # 7. Only after freezing your checkpoint and threshold, evaluate held-out test once
 uv run --locked --extra workflows canopy-workflow evaluate-test spacenet2-unet-pilot-128 \
   --run runs/<run-id>/<timestamp>-spacenet2-unet-pilot-128
+
+# 8. Export a portable weights-only safetensors bundle and run local CPU GeoTIFF inference
+uv run --locked --extra inference canopy export-bundle \
+  --run-dir runs/<timestamp>-spacenet2-unet-pilot-128 \
+  --output-dir models/paris-unet
+
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/paris-unet \
+  --output-dir runs/infer-paris-img1648 \
+  --device cpu \
+  --min-area-m2 10
 ```
 
-For an offline local CPU smoke check without Modal credentials, run `download` and `run` with `spacenet2-unet-smoke` instead.
+For an offline local CPU smoke check without Modal credentials, run `download` and `run` with `spacenet2-unet-smoke` and then pass the local run directory directly to `canopy export-bundle` and `canopy infer`.
 
 ---
 
 ## What's Next
 
-With the data pipeline, Modal workers, resource guards, and baseline metrics in place, the roadmap branches into two tracks:
-- **Faster & stronger segmentation:** Profile single-GPU throughput and add mixed precision / `DataLoader` workers, then compare the plain U-Net against a pretrained ResNet-backed U-Net and compact SegFormer on the exact same `a8145f16dfbe` Paris split.
-- **Downstream product slice:** Build tiled GeoTIFF CLI inference (writing georeferenced masks and GeoJSON footprints) followed by an area-based solar PV screening pilot comparing estimates on reference vs predicted footprints.
+With the full end-to-end rooftop segmentation pipeline verified from raw SpaceNet 2 imagery to offline GeoTIFF footprint polygons, the next stages build directly on this foundation:
+- **Larger multi-AOI training & throughput profiling:** Profile single-GPU training (mixed precision / `DataLoader` workers) so multi-city runs across Vegas, Paris, Shanghai, and Khartoum train quickly and cost-effectively, then benchmark stronger backbones (pretrained ResNet-backed U-Net and compact SegFormer) on the exact same frozen splits.
+- **Published release bundle & solar PV screening:** Package the selected model as a reviewed GitHub Release `safetensors` bundle, then feed predicted and reference building footprints into area-based solar PV screening to measure how segmentation accuracy translates into kWp and annual kWh estimates.
 
 ---
 
