@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -22,7 +23,11 @@ from torch import Tensor
 
 from canopy.evaluation.metrics import BinaryCounts
 from canopy.models.unet import UNet
-from canopy.resources import BYTES_PER_GIB, check_local_training_resources
+from canopy.resources import (
+    BYTES_PER_GIB,
+    SMOKE_MAX_TRAINING_TILES,
+    check_local_training_resources,
+)
 from canopy.training.benchmark_policy import (
     BENCHMARK_SCHEMA_VERSION,
     DEFAULT_BENCHMARK_MEASURE_STEPS,
@@ -84,6 +89,8 @@ class BenchmarkSteadyStateSummary(TypedDict):
     repeats: int
     steps_per_repeat: int
     tiles_per_repeat: int
+    min_tiles_per_repeat: int
+    max_tiles_per_repeat: int
     median_tiles_per_second: float
     mean_tiles_per_second: float
     std_tiles_per_second: float
@@ -741,21 +748,33 @@ def benchmark_training(
     )
     dataset_init_seconds = time.perf_counter() - dataset_started
 
-    check_local_training_resources(
-        device_type=device.type,
-        tile_count=len(train_dataset),
-        epochs=1,
-        base_channels=int(config["model"]["base_channels"]),
-        allow_heavy_local=allow_heavy_local,
-    )
-
     batch_size = int(config["dataset"]["batch_size"])
     num_workers = int(config["dataset"]["num_workers"])
     pin_memory = device.type == "cuda"
-    steps_per_repeat = (
-        max(1, (measure_tiles + batch_size - 1) // batch_size)
+    effective_batch_tiles = min(batch_size, len(train_dataset))
+    estimated_repeat_tiles = (
+        measure_tiles
         if measure_tiles is not None
-        else measure_steps
+        else measure_steps * effective_batch_tiles
+    )
+    profiler_steps = (
+        profiler_wait_steps + profiler_warmup_steps + profiler_active_steps
+        if enable_profiler
+        else 0
+    )
+    estimated_total_tiles = (
+        warmup_steps + phase_steps + profiler_steps
+    ) * effective_batch_tiles + repeats * estimated_repeat_tiles
+    effective_epochs = max(
+        1, math.ceil(estimated_total_tiles / SMOKE_MAX_TRAINING_TILES)
+    )
+
+    check_local_training_resources(
+        device_type=device.type,
+        tile_count=len(train_dataset),
+        epochs=effective_epochs,
+        base_channels=int(config["model"]["base_channels"]),
+        allow_heavy_local=allow_heavy_local,
     )
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
@@ -840,40 +859,60 @@ def benchmark_training(
         _reset_peak_cuda_memory(device)
         repeat_counts = BinaryCounts()
         dataloader_wait_s = 0.0
+        steps_processed = 0
         tiles_processed = 0
         _sync_device(device)
         repeat_started = time.perf_counter()
-        for _ in range(steps_per_repeat):
-            wait_start = time.perf_counter()
-            batch = next(batch_iter)
-            dataloader_wait_s += time.perf_counter() - wait_start
-            tiles_processed += _run_training_step(
-                model,
-                batch,
-                optimizer,
-                device,
-                positive_weight=positive_weight,
-                threshold=threshold,
-                counts=repeat_counts,
-                runtime_options=runtime_options,
-                grad_scaler=grad_scaler,
-            )
+        if measure_tiles is not None:
+            while tiles_processed < measure_tiles:
+                wait_start = time.perf_counter()
+                batch = next(batch_iter)
+                dataloader_wait_s += time.perf_counter() - wait_start
+                tiles_processed += _run_training_step(
+                    model,
+                    batch,
+                    optimizer,
+                    device,
+                    positive_weight=positive_weight,
+                    threshold=threshold,
+                    counts=repeat_counts,
+                    runtime_options=runtime_options,
+                    grad_scaler=grad_scaler,
+                )
+                steps_processed += 1
+        else:
+            for _ in range(measure_steps):
+                wait_start = time.perf_counter()
+                batch = next(batch_iter)
+                dataloader_wait_s += time.perf_counter() - wait_start
+                tiles_processed += _run_training_step(
+                    model,
+                    batch,
+                    optimizer,
+                    device,
+                    positive_weight=positive_weight,
+                    threshold=threshold,
+                    counts=repeat_counts,
+                    runtime_options=runtime_options,
+                    grad_scaler=grad_scaler,
+                )
+                steps_processed += 1
         _sync_device(device)
         elapsed_s = time.perf_counter() - repeat_started
         peak_alloc, peak_reserved = _cuda_peak_memory_mib(device)
         overall_peak_alloc = max(overall_peak_alloc, peak_alloc)
         overall_peak_reserved = max(overall_peak_reserved, peak_reserved)
 
-        steps_per_s = steps_per_repeat / elapsed_s
+        steps_per_s = steps_processed / elapsed_s
         tiles_per_s = tiles_processed / elapsed_s
         record: BenchmarkRepeatRecord = {
             "repeat": repeat_idx,
-            "steps": steps_per_repeat,
+            "steps": steps_processed,
             "tiles": tiles_processed,
             "elapsed_seconds": round(elapsed_s, 4),
             "steps_per_second": round(steps_per_s, 3),
             "tiles_per_second": round(tiles_per_s, 3),
-            "ms_per_step": round(1000.0 * elapsed_s / steps_per_repeat, 3),
+            "ms_per_step": round(1000.0 * elapsed_s / steps_processed, 3),
             "ms_per_tile": round(1000.0 * elapsed_s / tiles_processed, 3),
             "dataloader_wait_seconds": round(dataloader_wait_s, 4),
             "dataloader_wait_fraction": round(dataloader_wait_s / elapsed_s, 4),
@@ -940,12 +979,16 @@ def benchmark_training(
     ms_per_step_values = [item["ms_per_step"] for item in repeat_records]
     ms_per_tile_values = [item["ms_per_tile"] for item in repeat_records]
     wait_fractions = [item["dataloader_wait_fraction"] for item in repeat_records]
+    steps_counts = [item["steps"] for item in repeat_records]
+    tiles_counts = [item["tiles"] for item in repeat_records]
     median_tiles_per_s = statistics.median(tiles_per_s_values)
 
     steady_summary: BenchmarkSteadyStateSummary = {
         "repeats": repeats,
-        "steps_per_repeat": steps_per_repeat,
-        "tiles_per_repeat": repeat_records[0]["tiles"],
+        "steps_per_repeat": round(statistics.median(steps_counts)),
+        "tiles_per_repeat": round(statistics.median(tiles_counts)),
+        "min_tiles_per_repeat": min(tiles_counts),
+        "max_tiles_per_repeat": max(tiles_counts),
         "median_tiles_per_second": round(median_tiles_per_s, 3),
         "mean_tiles_per_second": round(statistics.mean(tiles_per_s_values), 3),
         "std_tiles_per_second": round(
@@ -1029,7 +1072,7 @@ def benchmark_training(
                 getattr(torch.backends.cudnn, "deterministic", False)
             ),
             "warmup_steps": warmup_steps,
-            "measure_steps": steps_per_repeat,
+            "measure_steps": None if measure_tiles is not None else measure_steps,
             "measure_tiles": measure_tiles,
             "repeats": repeats,
             "phase_steps": phase_steps,

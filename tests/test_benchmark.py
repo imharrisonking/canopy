@@ -361,3 +361,82 @@ def test_cpu_bf16_and_channels_last_training_and_benchmark(tmp_path: Path) -> No
     report = json.loads((bench_dir / "benchmark.json").read_text(encoding="utf-8"))
     assert report["settings"]["precision"] == "bf16"
     assert report["settings"]["channels_last"] is True
+
+
+@pytest.mark.integration
+def test_measure_tiles_meets_target_across_short_epoch_boundary_batch(
+    tmp_path: Path,
+) -> None:
+    """Count actual tiles per repeat when crossing a short final batch."""
+    manifest_path = _prepare_smoke_snapshot(tmp_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    # Reassign 3 tiles to train so batch_size=2 yields [2, 1] per epoch.
+    for index, sample in enumerate(manifest["samples"]):
+        sample["split"] = "train" if index < 3 else "validation"
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    smoke_path = (
+        Path(__file__).parents[1]
+        / "configs"
+        / "experiments"
+        / "spacenet2-unet-smoke.toml"
+    )
+    config_path = tmp_path / "smoke-bs2.toml"
+    config_path.write_text(
+        smoke_path.read_text(encoding="utf-8").replace(
+            "batch_size = 1", "batch_size = 2"
+        ),
+        encoding="utf-8",
+    )
+
+    bench_dir = benchmark_training(
+        manifest_path,
+        config_path,
+        device_name="cpu",
+        output_dir=tmp_path / "benchmarks",
+        warmup_steps=1,
+        measure_tiles=2,
+        repeats=3,
+        phase_steps=1,
+        enable_profiler=False,
+    )
+    report = json.loads((bench_dir / "benchmark.json").read_text(encoding="utf-8"))
+    repeat_tiles = [item["tiles"] for item in report["steady_state_repeats"]]
+    assert all(tiles >= 2 for tiles in repeat_tiles), repeat_tiles
+    assert report["steady_state"]["min_tiles_per_repeat"] >= 2
+    assert report["steady_state"]["max_tiles_per_repeat"] == max(repeat_tiles)
+
+
+@pytest.mark.integration
+def test_long_cpu_benchmark_trips_resource_guard_on_constrained_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Long CPU benchmarks on tiny datasets cannot bypass the resource guard."""
+    from canopy import resources
+
+    manifest_path = _prepare_smoke_snapshot(tmp_path)
+    config_path = (
+        Path(__file__).parents[1]
+        / "configs"
+        / "experiments"
+        / "spacenet2-unet-smoke.toml"
+    )
+    constrained = resources.HostResources(
+        cpu_count=2, available_ram_gib=2.0, free_disk_gib=20.0
+    )
+    monkeypatch.setattr(resources, "detect_host_resources", lambda **_: constrained)
+
+    with pytest.raises(resources.ResourceGuardError, match="local CPU training"):
+        benchmark_training(
+            manifest_path,
+            config_path,
+            device_name="cpu",
+            output_dir=tmp_path / "benchmarks",
+            warmup_steps=10,
+            measure_steps=100,
+            repeats=3,
+            phase_steps=16,
+            enable_profiler=False,
+        )
