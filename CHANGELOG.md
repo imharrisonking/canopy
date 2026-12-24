@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.5.0](https://github.com/imharrisonking/canopy/compare/v0.4.0...v0.5.0) (2026-12-24)
+
+
+### Features
+
+* **data:** add AOI-driven multi-dataset prep, async downloader, and Modal remote data prep ([#33](https://github.com/imharrisonking/canopy/issues/33)) ([549b9dd](https://github.com/imharrisonking/canopy/commit/549b9dde8b2dae0543c4967e78ecaa4c84869d35))
+* **inference:** add tiled GeoTIFF inference, artifact adapters, and safetensors bundle export ([#38](https://github.com/imharrisonking/canopy/issues/38)) ([db5e5a5](https://github.com/imharrisonking/canopy/commit/db5e5a51bb33a190425e2872f5fb27d6a2635dbb))
+* **resources:** add local host resource guards with override flag ([61be8b7](https://github.com/imharrisonking/canopy/commit/61be8b791587718735c8364096942a4920a00434))
+* **resources:** add local host resource guards with override flag ([d2bacea](https://github.com/imharrisonking/canopy/commit/d2bacea7fce8fc00955966bf244ba4ba359e6496)), closes [#30](https://github.com/imharrisonking/canopy/issues/30)
+* **training:** profile single-GPU SpaceNet 2 training and benchmark targeted optimisations ([#39](https://github.com/imharrisonking/canopy/issues/39)) ([75906e1](https://github.com/imharrisonking/canopy/commit/75906e1f710f747d1dd1bb790ebf3a919897ed97))
+* **workflows:** replace Dagster with canopy-workflow CLI and detached Modal runner ([#37](https://github.com/imharrisonking/canopy/issues/37)) ([a6c1858](https://github.com/imharrisonking/canopy/commit/a6c185898a3cdb164ecbb0f5fbc18bacb5c64e7e))
+
+
+### Documentation
+
+* **tutorials:** add website-ready walkthrough and update-tutorials skill ([9681337](https://github.com/imharrisonking/canopy/commit/9681337023769239550f4ad3d09b487e9a71e7cc))
+* **tutorials:** add website-ready walkthrough and update-tutorials skill ([ce4ff01](https://github.com/imharrisonking/canopy/commit/ce4ff01eb9002a24cc6f2dddca393424cdf0b90e))
+* **tutorials:** include one-time Modal Volume creation in setup steps ([2944503](https://github.com/imharrisonking/canopy/commit/294450371910c78d5e9566e4413f28ab2ac5de82))
+* **tutorials:** simplify tutorial filename to 01-data-and-modal-workflows.md ([#35](https://github.com/imharrisonking/canopy/issues/35)) ([e80d97c](https://github.com/imharrisonking/canopy/commit/e80d97c90f044fe71e92c4804fad67c09847b28c))
+
 ## [0.4.0](https://github.com/imharrisonking/canopy/compare/v0.3.0...v0.4.0) (2026-12-13)
 
 
