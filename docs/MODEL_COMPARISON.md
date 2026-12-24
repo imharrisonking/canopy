@@ -38,7 +38,7 @@ To avoid artificially handicapping pretrained architectures that diverge at scra
 | **ResNet-34 U-Net** | [`spacenet2-resnet34-unet.toml`](../configs/experiments/spacenet2-resnet34-unet.toml) | `20261224T224047.782366Z-spacenet2-resnet34-unet` | `8bb67e3` | `torchvision` `IMAGENET1K_V1` | 4 | `3e-4` cosine (2-ep warmup) | `1e-4` | NHWC / BF16 | 10.9 min (`654 s`) | `2.00 / 2.69 GiB` |
 | **SegFormer-B0** | [`spacenet2-segformer-b0.toml`](../configs/experiments/spacenet2-segformer-b0.toml) | `20261224T224049.343489Z-spacenet2-segformer-b0` | `8bb67e3` | `nvidia/mit-b0` (ImageNet-1k) | 4 | `2e-4` cosine (2-ep warmup) | `1e-2` | NCHW / BF16 | 8.0 min (`477 s`) | `1.83 / 2.28 GiB` |
 
-*Hardware & software (all Modal A10 runs):* NVIDIA A10 (`sm_86`, 22.08 GiB VRAM), 2 physical CPU cores, 16 GiB RAM, Python `3.15.2`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132`, `transformers 5.27.1`, CUDA `13.2`, cuDNN `92600`, Rasterio `1.5.2`. Comparison run ID: `comparisons/issue4-paris-test-v2` (commit `11daa3f`). Total Modal workspace metered spend across December 2026 (issues #3, #5, and #4 combined): `$2.62` metered (`$0.00` billed after credits).
+*Hardware & software (all Modal A10 runs):* NVIDIA A10 (`sm_86`, 22.08 GiB VRAM), 2 physical CPU cores, 16 GiB RAM, Python `3.15.2`, PyTorch `2.15.0+cu132`, `torchvision 0.29.2+cu132`, `transformers 5.27.1`, CUDA `13.2`, cuDNN `92600`, Rasterio `1.5.2`. Comparison run ID: `comparisons/issue4-paris-test-v3` (commit `3ede2d8`). Total Modal workspace metered spend across December 2026 (issues #3, #5, and #4 combined): `$2.62` metered (`$0.00` billed after credits).
 
 ## Validation progression and threshold selection
 
@@ -59,7 +59,7 @@ Two training dynamics stand out immediately:
 
 ## Held-out test results and inference cost
 
-With checkpoints and validation thresholds frozen, all three models were evaluated once on the identical 146 held-out Paris test tiles (`comparisons/issue4-paris-test-v2/comparison.json`, commit `11daa3f`). For reference, issue #3's original FP32 Plain U-Net baseline at default threshold `0.50` is shown in the first row.
+With checkpoints and validation thresholds frozen, all three models were evaluated once on the identical 146 held-out Paris test tiles (`comparisons/issue4-paris-test-v3/comparison.json`, commit `3ede2d8`). For reference, issue #3's original FP32 Plain U-Net baseline at default threshold `0.50` is shown in the first row.
 
 ![Held-out test quality metrics and comparable A10 GPU inference latency across models](images/model-comparison-test-metrics.png)
 
@@ -80,11 +80,11 @@ Comparable GPU inference benchmarks ran on the same Modal NVIDIA A10 container i
 
 | Model | Parameters | `safetensors` bundle | A10 GPU latency (median ± std) | A10 GPU throughput | A10 Peak VRAM (alloc / res) | Local CPU forward (2-vCPU) | Local CPU end-to-end (`canopy infer`) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Plain U-Net** | 1.96M | 7.51 MB | `8.15 ± 0.03 ms/tile` | 122.7 tiles/s | `292.0 / 368.0 MiB` | `1,105 ms/tile` | `5.89 s` |
-| **ResNet-34 U-Net** | 24.45M | 93.36 MB | `11.19 ± 0.09 ms/tile` | 89.4 tiles/s | `521.5 / 632.0 MiB` | `1,762 ms/tile` | `5.88 s` |
-| **SegFormer-B0** | 3.71M | 14.20 MB | `8.12 ± 0.05 ms/tile` | 123.1 tiles/s | `312.8 / 376.0 MiB` | `1,064 ms/tile` | `6.57 s` |
+| **Plain U-Net** | 1.96M | 7.51 MB | `8.10 ± 0.12 ms/tile` | 123.4 tiles/s | `257.4 / 348.0 MiB` | `1,105 ms/tile` | `5.89 s` |
+| **ResNet-34 U-Net** | 24.45M | 93.36 MB | `10.99 ± 0.21 ms/tile` | 91.0 tiles/s | `311.5 / 426.0 MiB` | `1,762 ms/tile` | `5.88 s` |
+| **SegFormer-B0** | 3.71M | 14.20 MB | `8.09 ± 0.01 ms/tile` | 123.6 tiles/s | `264.8 / 334.0 MiB` | `1,064 ms/tile` | `6.57 s` |
 
-*Note on latency interpretation:* On both A10 GPU and 2-vCPU CPU, **SegFormer-B0 is as fast as Plain U-Net** (`8.12 ms` vs `8.15 ms` on A10; `1,064 ms` vs `1,105 ms` on CPU) because its hierarchical stride-4 patch embedding operates on smaller spatial feature maps than Plain U-Net's full-resolution `650 × 650` convolutions. ResNet-34 U-Net adds `+3.0 ms/tile` on A10 (`+37%`) and `+0.66 s/tile` in pure CPU forward time (`+60%`), yet **end-to-end single-tile `canopy infer` wall time is virtually identical (`5.88 s` vs `5.89 s`)** because raster I/O, polygonization, UTM reprojection, and Matplotlib quick-look rendering dominate single-tile CLI time. (On large multi-window mosaics with dozens of windows, ResNet-34 U-Net's pure forward overhead will scale linearly with window count.)
+*Note on latency interpretation:* On both A10 GPU and 2-vCPU CPU, **SegFormer-B0 is as fast as Plain U-Net** (`8.09 ms` vs `8.10 ms` on A10; `1,064 ms` vs `1,105 ms` on CPU) because its hierarchical stride-4 patch embedding operates on smaller spatial feature maps than Plain U-Net's full-resolution `650 × 650` convolutions. ResNet-34 U-Net adds `+2.9 ms/tile` on A10 (`+36%`) and `+0.66 s/tile` in pure CPU forward time (`+60%`), yet **end-to-end single-tile `canopy infer` wall time is virtually identical (`5.88 s` vs `5.89 s`)** because raster I/O, polygonization, UTM reprojection, and Matplotlib quick-look rendering dominate single-tile CLI time. (On large multi-window mosaics with dozens of windows, ResNet-34 U-Net's pure forward overhead will scale linearly with window count.)
 
 ### What is conclusive vs inconclusive
 
@@ -125,16 +125,16 @@ Comparable GPU inference benchmarks ran on the same Modal NVIDIA A10 container i
 | --- | --- | --- | --- |
 | Held-out test IoU / Dice | `0.4967` / `0.6637` | **`0.6918` / `0.8178`** | `0.6913` / `0.8175` |
 | Bundle size (`safetensors`) | `7.51 MB` | `93.36 MB` | `14.20 MB` |
-| A10 GPU / CPU forward latency | `8.2 ms` / `1.10 s` | `11.2 ms` / `1.76 s` | `8.1 ms` / `1.06 s` |
+| A10 GPU / CPU forward latency | `8.1 ms` / `1.10 s` | `11.0 ms` / `1.76 s` | `8.1 ms` / `1.06 s` |
 | End-to-end single-tile CPU CLI | `5.89 s` | `5.88 s` | `6.57 s` |
 | Pretrained weight license | MIT (trained from scratch) | **BSD-3-Clause (`torchvision`)** | NVIDIA Non-Commercial (`other`) |
 
 **Why ResNet-34 U-Net justifies its cost over Plain U-Net:**
 - A **+19.5 pp held-out test IoU gain** (`0.4967 → 0.6918`) directly reduces downstream area error for solar PV screening ([issue #9](https://github.com/imharrisonking/canopy/issues/9)): Plain U-Net misses large dark/commercial roofs (`img510`, `img472`)—the exact buildings with the largest rooftop PV potential!
-- Its `93.36 MB` `safetensors` file is well under GitHub Releases asset limits, requires only `522 MiB` VRAM on GPU, and has identical single-tile CPU CLI wall time (`5.88 s`) to Plain U-Net (`5.89 s`).
+- Its `93.36 MB` `safetensors` file is well under GitHub Releases asset limits, requires only `311.5 MiB` allocated VRAM on GPU, and has identical single-tile CPU CLI wall time (`5.88 s`) to Plain U-Net (`5.89 s`).
 
 **Why not distribute SegFormer-B0 (`nvidia/mit-b0`) as Canopy's default MIT release:**
-- Purely on engineering trade-offs, **SegFormer-B0 is Pareto-superior** to ResNet-34 U-Net: identical test IoU (`0.6913` vs `0.6918`), **6.6× smaller weights** (`14.2 MB`), **27% faster A10 inference** (`8.12 ms`), and **40% faster pure CPU forward pass** (`1.06 s`).
+- Purely on engineering trade-offs, **SegFormer-B0 is Pareto-superior** to ResNet-34 U-Net: identical test IoU (`0.6913` vs `0.6918`), **6.6× smaller weights** (`14.2 MB`), **26% faster A10 inference** (`8.09 ms`), and **40% faster pure CPU forward pass** (`1.06 s`).
 - However, NVIDIA's `nvidia/mit-b0` pretrained checkpoint is distributed under a **non-commercial license**, which creates legal friction for a permissive MIT open-source release bundle on GitHub Releases. If Canopy later evaluates a permissively licensed (Apache-2.0 / MIT) compact vision transformer backbone, it is a strong candidate to replace ResNet-34 U-Net for smaller downloads and faster large-mosaic CPU inference.
 
 ## Reproducing this comparison
@@ -166,7 +166,7 @@ uv run --locked --extra workflows modal run -m workflows.backends.modal \
   --action compare \
   --manifest datasets/paris-full-1km/manifest.json \
   --split test \
-  --run-id issue4-paris-test-v2 \
+  --run-id issue4-paris-test-v3 \
   --inference-precision fp32 \
   --gallery-count 16 \
   --gallery-seed 42 \
