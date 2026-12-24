@@ -1,6 +1,6 @@
 # Single-GPU profiling and benchmarking
 
-Canopy provides a provider-neutral training profiler and steady-state benchmark harness (`canopy benchmark` in [`src/canopy/training/benchmark.py`](../src/canopy/training/benchmark.py), invoked locally or on Modal via `canopy-workflow benchmark`). It establishes where single-GPU time and memory go before optimizing, and defines the measurement conventions reused by the two-node scaling experiment ([issue #12](https://github.com/imharrisonking/canopy/issues/12)).
+Canopy provides a provider-neutral training profiler and steady-state benchmark harness (`canopy benchmark` in [`src/canopy/training/benchmark.py`](../src/canopy/training/benchmark.py), invoked locally or on Modal via `canopy-workflow benchmark`). It establishes where single-GPU time and memory go before optimizing, and defines the measurement conventions reused by the two-node scaling experiment ([issue #12](https://github.com/imharrisonking/canopy/issues/12)). For a narrative walkthrough of the profiling story and results, see [Tutorial 02: Profiling and Optimizing Single-GPU Satellite Training](../tutorials/02-profiling-and-optimizing-single-gpu-training.md).
 
 ## Benchmark commands
 
