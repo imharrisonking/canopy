@@ -429,3 +429,95 @@ def test_cli_evaluate_rejects_tune_threshold_on_test(tmp_path: Path) -> None:
         ]
     )
     assert args.handler(args) == 2
+
+
+def test_cosine_scheduler_resume_matches_uninterrupted_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted-and-resumed cosine-scheduled run matches uninterrupted LRs and weights."""
+    from canopy.training import engine
+
+    manifest_path = _write_synthetic_snapshot(tmp_path / "snapshot", tile_size=65)
+    config_path = _write_config_toml(
+        tmp_path / "cosine-unet.toml",
+        name="smoke-cosine-resume",
+        model_toml='architecture = "unet"\nbase_channels = 4',
+        epochs=3,
+        lr_scheduler="cosine",
+        warmup_epochs=1,
+    )
+
+    uninterrupted_dir = engine.train_model(
+        manifest_path,
+        config_path,
+        device_name="cpu",
+        runs_dir=tmp_path / "runs-full",
+        allow_heavy_local=True,
+    )
+
+    original_train_epoch = engine._train_epoch
+    calls = 0
+
+    def interrupt_before_second_epoch(
+        *args: object, **kwargs: object
+    ) -> dict[str, float | int]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("simulated interruption")
+        return original_train_epoch(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_train_epoch", interrupt_before_second_epoch)
+    resumed_runs = tmp_path / "runs-resumed"
+    checkpoints: list[Path] = []
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        engine.train_model(
+            manifest_path,
+            config_path,
+            device_name="cpu",
+            runs_dir=resumed_runs,
+            checkpoint_callback=checkpoints.append,
+            allow_heavy_local=True,
+        )
+    assert len(checkpoints) == 1
+
+    monkeypatch.setattr(engine, "_train_epoch", original_train_epoch)
+    resumed_dir = engine.train_model(
+        manifest_path,
+        config_path,
+        device_name="cpu",
+        runs_dir=resumed_runs,
+        resume_checkpoint=checkpoints[0],
+        allow_heavy_local=True,
+    )
+
+    full_history = [
+        json.loads(line)
+        for line in (uninterrupted_dir / "history.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    resumed_history = [
+        json.loads(line)
+        for line in (resumed_dir / "history.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    full_lrs = [float(item["learning_rate"]) for item in full_history]
+    resumed_lrs = [float(item["learning_rate"]) for item in resumed_history]
+    assert len(full_lrs) == 3
+    assert full_lrs[0] < full_lrs[1] and full_lrs[2] < full_lrs[1]
+    assert resumed_lrs == pytest.approx(full_lrs)
+
+    full_ckpt = torch.load(
+        uninterrupted_dir / "latest_checkpoint.pt",
+        map_location="cpu",
+        weights_only=True,
+    )
+    resumed_ckpt = torch.load(
+        resumed_dir / "latest_checkpoint.pt", map_location="cpu", weights_only=True
+    )
+    for key, full_tensor in full_ckpt["model_state_dict"].items():
+        torch.testing.assert_close(resumed_ckpt["model_state_dict"][key], full_tensor)

@@ -207,9 +207,12 @@ def benchmark_checkpoint_inference(
 
     model_spec = model_spec_from_config(config["model"])
     model = build_model(model_spec, load_pretrained=False).to(device)
-    state_dict = torch.load(resolved_ckpt, map_location=device, weights_only=True)
+    state_dict = torch.load(resolved_ckpt, map_location="cpu", weights_only=True)
     model.load_state_dict(state_dict)
+    del state_dict
     model.eval()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
 
     sample_count = min(len(dataset), max(warmup_tiles, measure_tiles))
     cached_tiles = [dataset[idx][0].unsqueeze(0) for idx in range(sample_count)]
@@ -444,6 +447,99 @@ def render_comparison_markdown(report: dict[str, object]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _evaluate_candidate_split(
+    dataset: SpaceNetDataset,
+    ckpt_path: Path,
+    config: ExperimentConfig,
+    *,
+    device: torch.device,
+    threshold: float,
+) -> tuple[
+    dict[str, float | int],
+    dict[str, TileScoreRecord],
+    list[TileScoreRecord],
+    dict[str, int],
+]:
+    """Run full-split evaluation in a self-contained scope so GPU tensors release."""
+    model_spec = model_spec_from_config(config["model"])
+    model = build_model(model_spec, load_pretrained=False).to(device)
+    state_dict = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+    model.load_state_dict(state_dict)
+    del state_dict
+    model.eval()
+    param_counts = count_parameters(model)
+
+    loader = build_data_loader(
+        dataset,
+        batch_size=int(config["dataset"]["batch_size"]),
+        num_workers=int(config["dataset"]["num_workers"]),
+        shuffle=False,
+        pin_memory=device.type == "cuda",
+    )
+    split_counts = BinaryCounts()
+    loss_total = 0.0
+    valid_total = 0
+    tile_scores: dict[str, TileScoreRecord] = {}
+    ordered_scores: list[TileScoreRecord] = []
+    positive_weight = float(config["training"]["positive_weight"])
+
+    with torch.inference_mode():
+        for images, targets, valid, tile_ids in loader:
+            images = images.to(device, non_blocking=device.type == "cuda")
+            targets = targets.to(device, non_blocking=device.type == "cuda")
+            valid = valid.to(device, non_blocking=device.type == "cuda")
+            logits = model(images)
+            loss_sum, valid_count = masked_binary_cross_entropy_sum(
+                logits,
+                targets,
+                valid,
+                positive_weight=positive_weight,
+            )
+            if valid_count:
+                loss_total += float(loss_sum.item())
+                valid_total += valid_count
+            split_counts.update(logits, targets, valid, threshold=threshold)
+            for idx, tile_id in enumerate(tile_ids):
+                tile_counter = BinaryCounts()
+                tile_counter.update(
+                    logits[idx : idx + 1],
+                    targets[idx : idx + 1],
+                    valid[idx : idx + 1],
+                    threshold=threshold,
+                )
+                tile_metrics = tile_counter.as_metrics()
+                valid_tile = valid[idx, 0] >= 0.5
+                has_fg = bool(torch.any((targets[idx, 0] >= 0.5) & valid_tile).item())
+                score_rec: TileScoreRecord = {
+                    "tile_id": tile_id,
+                    "has_foreground": has_fg,
+                    "iou": float(tile_metrics["iou"]),
+                    "dice": float(tile_metrics["dice"]),
+                    "precision": float(tile_metrics["precision"]),
+                    "recall": float(tile_metrics["recall"]),
+                    "tp": int(tile_metrics["true_positive"]),
+                    "fp": int(tile_metrics["false_positive"]),
+                    "fn": int(tile_metrics["false_negative"]),
+                }
+                tile_scores[tile_id] = score_rec
+                ordered_scores.append(score_rec)
+
+    if valid_total == 0:
+        raise ValueError(f"Split {dataset.split!r} contains no observed pixels")
+
+    metrics: dict[str, float | int] = {
+        "loss": loss_total / valid_total,
+        "sample_count": len(dataset),
+        **split_counts.as_metrics(),
+    }
+    return (
+        metrics,
+        tile_scores,
+        ordered_scores,
+        {"total": param_counts.total, "trainable": param_counts.trainable},
+    )
+
+
 def compare_checkpoints(
     manifest_path: Path,
     candidates: Sequence[ComparisonCandidate],
@@ -577,81 +673,16 @@ def compare_checkpoints(
         )
         if not 0.0 <= resolved_threshold <= 1.0:
             raise ValueError(f"Threshold for {candidate.label!r} must be in [0, 1]")
-        model_spec = model_spec_from_config(config["model"])
-        model = build_model(model_spec, load_pretrained=False).to(device)
-        state_dict = torch.load(ckpt_path, map_location=device, weights_only=True)
-        model.load_state_dict(state_dict)
-        model.eval()
-        param_counts = count_parameters(model)
 
-        loader = build_data_loader(
-            dataset,
-            batch_size=int(config["dataset"]["batch_size"]),
-            num_workers=int(config["dataset"]["num_workers"]),
-            shuffle=False,
-            pin_memory=device.type == "cuda",
+        metrics, tile_scores, ordered_scores, param_count_dict = (
+            _evaluate_candidate_split(
+                dataset,
+                ckpt_path,
+                config,
+                device=device,
+                threshold=resolved_threshold,
+            )
         )
-        split_counts = BinaryCounts()
-        loss_total = 0.0
-        valid_total = 0
-        tile_scores: dict[str, TileScoreRecord] = {}
-        ordered_scores: list[TileScoreRecord] = []
-        positive_weight = float(config["training"]["positive_weight"])
-
-        with torch.inference_mode():
-            for images, targets, valid, tile_ids in loader:
-                images = images.to(device, non_blocking=device.type == "cuda")
-                targets = targets.to(device, non_blocking=device.type == "cuda")
-                valid = valid.to(device, non_blocking=device.type == "cuda")
-                logits = model(images)
-                loss_sum, valid_count = masked_binary_cross_entropy_sum(
-                    logits,
-                    targets,
-                    valid,
-                    positive_weight=positive_weight,
-                )
-                if valid_count:
-                    loss_total += float(loss_sum.item())
-                    valid_total += valid_count
-                split_counts.update(
-                    logits, targets, valid, threshold=resolved_threshold
-                )
-                for idx, tile_id in enumerate(tile_ids):
-                    tile_counter = BinaryCounts()
-                    tile_counter.update(
-                        logits[idx : idx + 1],
-                        targets[idx : idx + 1],
-                        valid[idx : idx + 1],
-                        threshold=resolved_threshold,
-                    )
-                    tile_metrics = tile_counter.as_metrics()
-                    valid_tile = valid[idx, 0] >= 0.5
-                    has_fg = bool(
-                        torch.any((targets[idx, 0] >= 0.5) & valid_tile).item()
-                    )
-                    score_rec: TileScoreRecord = {
-                        "tile_id": tile_id,
-                        "has_foreground": has_fg,
-                        "iou": float(tile_metrics["iou"]),
-                        "dice": float(tile_metrics["dice"]),
-                        "precision": float(tile_metrics["precision"]),
-                        "recall": float(tile_metrics["recall"]),
-                        "tp": int(tile_metrics["true_positive"]),
-                        "fp": int(tile_metrics["false_positive"]),
-                        "fn": int(tile_metrics["false_negative"]),
-                    }
-                    tile_scores[tile_id] = score_rec
-                    ordered_scores.append(score_rec)
-
-        if valid_total == 0:
-            raise ValueError(f"Split {split!r} contains no observed pixels")
-
-        metrics: dict[str, float | int] = {
-            "loss": loss_total / valid_total,
-            "sample_count": len(dataset),
-            **split_counts.as_metrics(),
-        }
-        del model
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
@@ -678,10 +709,7 @@ def compare_checkpoints(
                 ),
                 "git_revision": str(run_meta.get("git_revision", "unknown")),
                 "model": dict(config["model"]),
-                "parameter_count": {
-                    "total": param_counts.total,
-                    "trainable": param_counts.trainable,
-                },
+                "parameter_count": param_count_dict,
                 "threshold": resolved_threshold,
                 "threshold_source": (
                     "validation-selected"
@@ -732,8 +760,9 @@ def compare_checkpoints(
         )
         model_spec = model_spec_from_config(config["model"])
         model = build_model(model_spec, load_pretrained=False).to(device)
-        state_dict = torch.load(ckpt_path, map_location=device, weights_only=True)
+        state_dict = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         model.load_state_dict(state_dict)
+        del state_dict
         model.eval()
         with torch.inference_mode():
             for tile_id in sorted(needed_tile_ids):

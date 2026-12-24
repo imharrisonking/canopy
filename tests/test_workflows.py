@@ -569,8 +569,8 @@ def test_modal_backend_sync_run_direct_and_nested(
 def test_modal_evaluate_test_workflow_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Verify manual held-out test evaluation routes remote paths to ModalBackend."""
-    captured: list[tuple[str, str, EvaluationSplit]] = []
+    """Verify manual held-out test evaluation routes remote paths and threshold to ModalBackend."""
+    captured: list[tuple[str, str, EvaluationSplit, float | None]] = []
 
     def fake_evaluate(
         self: ModalBackend,
@@ -578,15 +578,18 @@ def test_modal_evaluate_test_workflow_offline(
         training_result: TrainingResult,
         *,
         split: EvaluationSplit,
+        threshold: float | None = None,
+        tune_threshold: bool = False,
         gallery_count: int = 8,
         gallery_seed: int = 42,
     ) -> EvaluationResult:
-        del self, gallery_count, gallery_seed
+        del self, tune_threshold, gallery_count, gallery_seed
         captured.append(
             (
                 staged_dataset.execution_manifest,
                 training_result.execution_run_path,
                 split,
+                threshold,
             )
         )
         return EvaluationResult(
@@ -611,6 +614,7 @@ def test_modal_evaluate_test_workflow_offline(
         "spacenet2-unet-baseline",
         run_ref="runs/inv-1/20261223T000000Z-spacenet2-unet-baseline",
         runs_dir=tmp_path / "runs",
+        threshold=0.75,
     )
     assert result.split is EvaluationSplit.TEST
     assert result.iou == pytest.approx(0.4744)
@@ -619,6 +623,7 @@ def test_modal_evaluate_test_workflow_offline(
             "datasets/paris-full-1km/manifest.json",
             "runs/inv-1/20261223T000000Z-spacenet2-unet-baseline",
             EvaluationSplit.TEST,
+            0.75,
         )
     ]
 

@@ -426,6 +426,7 @@ def evaluate_test_workflow(
         staged,
         training_result,
         split=EvaluationSplit.TEST,
+        threshold=threshold,
         gallery_count=gallery_count,
         gallery_seed=gallery_seed,
     )
