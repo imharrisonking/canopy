@@ -18,7 +18,7 @@ uv build
 
 The Python distribution is `canopy-geo` because `canopy` is already taken on PyPI. In Python, use `import canopy`.
 
-- `src/canopy/`: reusable data preparation, training, evaluation and visualisation code (zero workflow or Modal dependencies).
+- `src/canopy/`: reusable data preparation, training, evaluation, tiled GeoTIFF inference, and visualisation code (zero workflow or Modal dependencies).
 - `src/workflows/`: lightweight `canopy-workflow` CLI, runner, and composed Local/Modal execution backends; see [`src/workflows/README.md`](src/workflows/README.md) and [Workflows](docs/WORKFLOWS.md).
 - `configs/experiments/`: shared versioned experiment TOML files used by the `canopy` CLI, `canopy-workflow`, and Modal; see [`configs/experiments/README.md`](configs/experiments/README.md).
 - `tests/`: package smoke test, unit tests, workflow tests, and real SpaceNet integration tests. CI uses the committed 10 MB fixture; no GPU or full dataset is required.
@@ -117,7 +117,7 @@ To prevent low-memory or low-CPU machines from swap-thrashing or filling disk on
 
 - Smoke-scale runs (such as the four-tile fixture and `spacenet2-unet-smoke.toml`) and CUDA/MPS runs proceed without interruption.
 - Larger local preparations (`> 32` tiles) require at least 4 GiB available RAM and `max(2.5 × source size, 4 GiB)` free disk space.
-- Larger local CPU training runs (`> 16` tiles, `> 2` epochs, or `base_channels > 8`) require at least 8 GiB available RAM and 4 CPUs; larger local CPU evaluations (`> 16` tiles) require at least 4 GiB available RAM.
+- Larger local CPU training runs (`> 16` tiles, `> 2` epochs, or `base_channels > 8`) require at least 8 GiB available RAM and 4 CPUs; larger local CPU evaluations (`> 16` tiles) and very large CPU inference rasters (`> 4,000,000` pixels) require at least 4 GiB available RAM.
 - Pass `--allow-heavy-local` on any of those `canopy` or `canopy-workflow` CLI subcommands to override a block intentionally, or run full experiments on Modal.
 
 ### Lightweight workflow CLI (`canopy-workflow`)
@@ -217,6 +217,31 @@ uv run --extra workflows modal volume get canopy-spacenet \
 ```
 
 `best_model.pt` stores the best validation weights; `latest_checkpoint.pt` stores optimizer and RNG state for resuming. Only run `--split test` once after model and threshold selection are frozen. Do not commit downloaded run artifacts.
+
+## Local tiled GeoTIFF inference
+
+Install the lightweight optional `inference` extra (`torch` + `safetensors`, no Modal or workflow deps):
+
+```sh
+uv sync --locked --extra inference
+```
+
+Export a completed training run into a portable weights-only `safetensors` bundle, or pass the training run directory directly to `canopy infer`:
+
+```sh
+uv run --locked --extra inference canopy export-bundle \
+  --run-dir runs/<run-id> \
+  --output-dir models/paris-unet-baseline
+
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/paris-unet-baseline \
+  --output-dir runs/infer-paris-img1648 \
+  --device cpu \
+  --min-area-m2 10
+```
+
+Inference writes a georeferenced `mask.tif` (`0/1/255` in the source CRS), RFC 7946 `footprints.geojson` (`EPSG:4326` with metric `area_m2`, `mean_probability`, and `pixel_count`), `quicklook-overlay.png`, and `inference-metadata.json`. See [Local inference](docs/INFERENCE.md) for adapter details, tiling/overlap blending, Python API usage, observed CPU latency, and QGIS inspection instructions.
 
 ## Releases
 

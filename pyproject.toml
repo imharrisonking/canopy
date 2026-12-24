@@ -13,8 +13,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+inference = [
+    "safetensors>=0.5",
+    "torch>=2.15",
+]
 notebooks = ["jupyterlab>=4"]
-training = ["torch>=2.15"]
+training = ["canopy-geo[inference]"]
 workflows = [
     "canopy-geo[training]",
     "modal>=1.7.0",

@@ -7,6 +7,6 @@ diagrams) so it can also be published directly on an external website.
 
 | Tutorial | Covers |
 | --- | --- |
-| [01 · Data Preparation, Modal GPU Training, and Lightweight Workflows](01-data-and-modal-workflows.md) | Rasterizing building footprints, 1 km density-stratified spatial splits, the Modal A10 U-Net baseline (Val IoU 0.5099 / Test IoU 0.4744), host resource guards, and the `canopy-workflow` CLI + detached Modal pipelines. |
+| [01 · End-to-End Rooftop Segmentation: Data Prep, Modal GPU Training, and Local Inference](01-end-to-end-rooftop-segmentation.md) | Rasterizing building footprints, 1 km density-stratified spatial splits, the Modal A10 U-Net baseline (Val IoU 0.5099 / Test IoU 0.4744), the `canopy-workflow` CLI + detached Modal pipelines, and offline tiled GeoTIFF inference (`safetensors` bundles → georeferenced masks & GeoJSON footprints). |
 
 For concise CLI/API reference manuals, see [the project manual](../docs/CONTENTS.md).

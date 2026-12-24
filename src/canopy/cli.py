@@ -25,11 +25,17 @@ from canopy.data.spacenet2 import (
     DEFAULT_GALLERY_COUNT as DEFAULT_PREPARATION_GALLERY_COUNT,
 )
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
+from canopy.inference.config import (
+    DEFAULT_MIN_AREA_M2,
+    DEFAULT_OVERLAP,
+    DEFAULT_TILE_SIZE,
+)
 from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
 
 DEFAULT_RAW_DIR = Path("data/raw")
 DEFAULT_PREPARED_DIR = Path("data/prepared")
 DEFAULT_RUNS_DIR = Path("runs")
+DEFAULT_INFERENCE_DEVICE = "cpu"
 
 
 def _train(args: argparse.Namespace) -> int:
@@ -134,6 +140,112 @@ def _evaluate(args: argparse.Namespace) -> int:
     )
     print(f"Report: {report_path}")
     print(f"Prediction gallery ({len(gallery_pages)} pages): {gallery_pages[0]}")
+    return 0
+
+
+def _infer(args: argparse.Namespace) -> int:
+    """Run tiled GeoTIFF inference and write georeferenced mask and footprints.
+
+    Args:
+        args: Parsed image, artifact, output directory, device, and tiling options.
+
+    Returns:
+        The process status code: zero on success and two on workflow failure.
+    """
+    try:
+        from canopy.inference.predictor import predict_geotiff
+    except ModuleNotFoundError as error:
+        if error.name in {"torch", "safetensors"}:
+            print(
+                "canopy: inference dependencies are not installed; run "
+                "`uv sync --locked --extra inference`",
+                file=sys.stderr,
+            )
+            return 2
+        raise
+
+    try:
+        result = predict_geotiff(
+            image_path=args.image,
+            artifact_path=args.artifact,
+            output_dir=args.output_dir,
+            device=args.device,
+            tile_size=args.tile_size,
+            overlap=args.overlap,
+            threshold=args.threshold,
+            image_scale=args.image_scale,
+            min_area_m2=args.min_area_m2,
+            save_probabilities=bool(args.save_probabilities),
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+        )
+    except (
+        OSError,
+        ResourceGuardError,
+        TypeError,
+        ValueError,
+        RuntimeError,
+    ) as error:
+        print(f"canopy: {error}", file=sys.stderr)
+        return 2
+
+    print(
+        f"Inferred {result.feature_count} building footprint(s) "
+        f"({result.total_building_area_m2:.1f} m^2) in {result.elapsed_seconds:.2f}s "
+        f"across {result.window_count} window(s) on {result.device}"
+    )
+    print(
+        f"Artifact ({result.provenance.artifact_format.value}): {result.provenance.artifact_path}"
+    )
+    print(f"Mask ({result.source_crs}): {result.mask_path}")
+    print(
+        f"Footprints (EPSG:4326, area in {result.metric_crs}): {result.footprints_path}"
+    )
+    print(f"Quick-look overlay: {result.overlay_path}")
+    if result.probabilities_path is not None:
+        print(f"Probabilities ({result.source_crs}): {result.probabilities_path}")
+    print(f"Metadata: {result.metadata_path}")
+    return 0
+
+
+def _export_bundle(args: argparse.Namespace) -> int:
+    """Export a Canopy training run into a portable safetensors inference bundle.
+
+    Args:
+        args: Parsed run directory, output directory, and default inference options.
+
+    Returns:
+        The process status code: zero on success and two on export failure.
+    """
+    try:
+        from canopy.inference.adapters import export_inference_bundle
+    except ModuleNotFoundError as error:
+        if error.name in {"torch", "safetensors"}:
+            print(
+                "canopy: inference dependencies are not installed; run "
+                "`uv sync --locked --extra inference`",
+                file=sys.stderr,
+            )
+            return 2
+        raise
+
+    try:
+        exported = export_inference_bundle(
+            run_dir=args.run_dir,
+            output_dir=args.output_dir,
+            threshold=args.threshold,
+            tile_size=args.tile_size,
+            overlap=args.overlap,
+            min_area_m2=args.min_area_m2,
+        )
+    except (OSError, TypeError, ValueError, RuntimeError) as error:
+        print(f"canopy: {error}", file=sys.stderr)
+        return 2
+
+    print(f"Exported inference bundle: {exported.bundle_dir}")
+    print(
+        f"Weights: {exported.weights_path} (sha256={exported.weights_sha256[:12]}...)"
+    )
+    print(f"Config: {exported.config_path}")
     return 0
 
 
@@ -390,6 +502,112 @@ def build_parser() -> argparse.ArgumentParser:
         help="bypass the local host resource guard for heavy CPU evaluation",
     )
     evaluate.set_defaults(handler=_evaluate)
+
+    infer = subcommands.add_parser(
+        "infer",
+        help="run tiled GeoTIFF inference and write georeferenced mask and footprints",
+    )
+    infer.add_argument(
+        "--image",
+        type=Path,
+        required=True,
+        help="input 3-band georeferenced GeoTIFF",
+    )
+    infer.add_argument(
+        "--artifact",
+        type=Path,
+        required=True,
+        help="local portable inference bundle directory or Canopy training run directory",
+    )
+    infer.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="directory for mask.tif, footprints.geojson, quicklook-overlay.png, and metadata",
+    )
+    infer.add_argument(
+        "--device",
+        default=DEFAULT_INFERENCE_DEVICE,
+        choices=("cpu", "mps", "cuda"),
+        help="explicit PyTorch device (default: cpu; fails if unavailable)",
+    )
+    infer.add_argument(
+        "--tile-size",
+        type=int,
+        help=f"sliding-window tile size in pixels (default: artifact config or {DEFAULT_TILE_SIZE})",
+    )
+    infer.add_argument(
+        "--overlap",
+        type=int,
+        help=f"overlap between adjacent windows in pixels (default: artifact config or {DEFAULT_OVERLAP})",
+    )
+    infer.add_argument(
+        "--threshold",
+        type=float,
+        help="optional foreground probability threshold override (0.0 to 1.0)",
+    )
+    infer.add_argument(
+        "--image-scale",
+        type=float,
+        help="optional positive normalization divisor override",
+    )
+    infer.add_argument(
+        "--min-area-m2",
+        type=float,
+        help=f"drop predicted polygons smaller than this area in m^2 (default: artifact config or {DEFAULT_MIN_AREA_M2:g})",
+    )
+    infer.add_argument(
+        "--save-probabilities",
+        action="store_true",
+        help="also write blended float32 probabilities.tif in the source CRS",
+    )
+    infer.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host RAM guard for very large CPU rasters",
+    )
+    infer.set_defaults(handler=_infer)
+
+    export_bundle = subcommands.add_parser(
+        "export-bundle",
+        help="export a training run to a portable weights-only safetensors bundle",
+    )
+    export_bundle.add_argument(
+        "--run-dir",
+        type=Path,
+        required=True,
+        help="Canopy training run directory containing best_model.pt and resolved-config.json",
+    )
+    export_bundle.add_argument(
+        "--output-dir",
+        type=Path,
+        required=True,
+        help="destination directory for model.safetensors and inference-config.json",
+    )
+    export_bundle.add_argument(
+        "--threshold",
+        type=float,
+        help="optional validation-selected threshold override to bake into the bundle",
+    )
+    export_bundle.add_argument(
+        "--tile-size",
+        type=int,
+        default=DEFAULT_TILE_SIZE,
+        help=f"default inference tile size recorded in bundle (default: {DEFAULT_TILE_SIZE})",
+    )
+    export_bundle.add_argument(
+        "--overlap",
+        type=int,
+        default=DEFAULT_OVERLAP,
+        help=f"default inference window overlap recorded in bundle (default: {DEFAULT_OVERLAP})",
+    )
+    export_bundle.add_argument(
+        "--min-area-m2",
+        type=float,
+        default=DEFAULT_MIN_AREA_M2,
+        help=f"default minimum polygon area filter recorded in bundle (default: {DEFAULT_MIN_AREA_M2:g})",
+    )
+    export_bundle.set_defaults(handler=_export_bundle)
     return parser
 
 
