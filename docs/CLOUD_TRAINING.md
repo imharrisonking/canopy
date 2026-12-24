@@ -30,15 +30,14 @@ Before a Modal run, confirm the Modal workspace, billing/payment setup, executio
 
 ## Modern techniques without overdesigning
 
-The current U-Net is a reproducible **baseline**, not a claim of state-of-the-art segmentation. Keep the first full-AOI run in eager FP32 so it gives us a clear reference. Model-family comparisons belong in [issue #4](https://github.com/imharrisonking/canopy/issues/4); optimization belongs in [single-GPU profiling issue #5](https://github.com/imharrisonking/canopy/issues/5).
+The current U-Net is a reproducible **baseline**, not a claim of state-of-the-art segmentation. The first full-AOI reference run stayed in eager FP32; single-GPU profiling and targeted optimisations are now completed and recorded in [Single-GPU benchmarking](BENCHMARKING.md) ([issue #5](https://github.com/imharrisonking/canopy/issues/5)). Model-family comparisons belong in [issue #4](https://github.com/imharrisonking/canopy/issues/4).
 
-Use this order after recording the reference run:
+Use this order when profiling a new model or hardware target:
 
-1. **Profile first.** Record steady-state tiles/second, peak GPU memory, GPU utilization, and input-loading time. Determine whether the bottleneck is feature-map memory, GPU compute, or Rasterio/data loading.
-2. **Try mixed precision.** Compare CUDA autocast with BF16 or FP16 on the same snapshot and config. Use gradient scaling when needed for FP16. Keep the reference run and compare validation metrics and predictions as well as throughput and memory. See [PyTorch AMP](https://docs.pytorch.org/docs/stable/amp.html).
-3. **Tune input throughput.** Only if profiling shows the GPU is waiting on data, benchmark a small number of `num_workers` and pinned-memory settings. The current pipeline reads 650 × 650 GeoTIFFs from local disk, so measure before adding caching or storage services.
-4. **Try `torch.compile` only if worthwhile.** Compare the compile/startup cost separately from steady-state performance and check quality on the same validation split. Do not retain it if the full run does not benefit. See [PyTorch compiler guidance](https://docs.pytorch.org/docs/stable/torch.compiler.html).
-5. **Use distributed training only for a measured need.** [Issue #12](https://github.com/imharrisonking/canopy/issues/12) can test ordinary data-parallel training across two GPUs and report whether communication costs are justified.
+1. **Profile first.** Record steady-state tiles/second, peak GPU memory, phase breakdowns, and `torch.profiler` operators with `canopy benchmark` / `canopy-workflow benchmark`. On the Paris A10 baseline, 36.1% of step time was synchronous GeoTIFF loading (`num_workers = 0`) and 62.5% was FP32 NCHW GPU compute (including 10.6% `nchwToNhwcKernel` layout transposes).
+2. **Tune input throughput and mixed precision/layout together.** Combining `num_workers = 2` (`persistent_workers = true`, `prefetch_factor = 2`), BF16 autocast, and `channels_last` (`spacenet2-unet-opt-eager.toml`) raised A10 steady-state throughput **2.84×** (24.7 → 70.2 tiles/s), cut 30-epoch wall-clock time from ~24 min to 9.2 min, and lowered peak allocated VRAM by 35% with validation quality parity.
+3. **Evaluate `torch.compile` empirically before retaining it.** Compare compile/startup overhead separately from steady-state performance. On this U-Net, `torch.compile` added ~30 s compile startup and regressed steady-state throughput by 10.3% relative to eager BF16 + NHWC due to slower Triton backward kernels for bilinear upsampling, so it is kept opt-in (`training.compile = false` by default).
+4. **Use distributed training only for a measured need.** [Issue #12](https://github.com/imharrisonking/canopy/issues/12) can reuse the [benchmarking conventions](BENCHMARKING.md#measurement-conventions-reusable-for-issue-12) to test ordinary data-parallel training across two GPUs and report whether communication costs are justified.
 
 DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions optimizer state (stage 1), gradients (stage 2), and parameters as well (stage 3) across data-parallel ranks; it targets memory pressure from replicated training state. The current base-width-16 U-Net has about 1.96 million parameters, so its FP32 Adam moment tensors are only about 16 MB before overhead. Full-resolution activations are more likely to dominate memory. Distributed sharding offers no cross-rank savings on a single GPU; CPU/NVMe offload variants exist, but would add needless complexity here. Reconsider ZeRO/FSDP only if profiling a larger model shows model/optimizer state—not activations or input loading—is the memory limit. See the [DeepSpeed ZeRO overview](https://github.com/deepspeedai/deepspeed/blob/master/docs/_tutorials/zero.md).
 
@@ -94,6 +93,8 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 | 256-tile pilot (historical 5 km / 0 m guard) | `2cf7966334c7` | 143 / 93 / 20 | 10 (5) | 0.3467 | 0.5149 | 0.4628 / 0.5802 | — |
 | Full AOI (historical 5 km / 0 m guard) | `ecc2e3ef4454` | 614 / 398 / 84 | 30 (24) | 0.4518 | 0.6224 | 0.4900 / 0.8531 | — |
 | **Full AOI baseline (1 km stratified)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (28)** | **0.5099** | **0.6754** | **0.5740 / 0.8201** | **0.4744** |
+| Full AOI `opt-eager` (2 workers + BF16 + NHWC, 9.2 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.5336 | 0.6959 | 0.6057 / 0.8176 | — |
+| Full AOI `opt-combined` (+ `torch.compile`, 11.5 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (22) | 0.4982 | 0.6650 | 0.5863 / 0.7683 | — |
 
 Key details for the frozen full-AOI 1 km baseline (`modal-paris-full-1km-baseline/20261211T111516.687867Z-spacenet2-unet-baseline`, commit `e97b1e4`):
 

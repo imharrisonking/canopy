@@ -26,10 +26,11 @@ are the shared source of truth across the `canopy` CLI, `canopy-workflow`, and M
 ## Package layout
 
 - `cli.py` (and `__main__.py`) — `canopy-workflow` console entry point (`list`,
-  `download`, `run`, `evaluate-test`, `sync`).
+  `download`, `run`, `benchmark`, `evaluate-test`, `sync`).
 - `runner.py` — `create_backend(...)` factory and imperative workflow functions
   (`download_raw_workflow`, `train_and_validate_workflow`,
-  `launch_detached_modal_pipeline`, `evaluate_test_workflow`, `sync_modal_run`).
+  `launch_detached_modal_pipeline`, `benchmark_workflow`,
+  `evaluate_test_workflow`, `sync_modal_run`).
 - `config.py` — consolidated workflow defaults, experiment discovery, and
   `WorkflowExperimentSettings` TOML loader.
 - `backends/` — `protocol.py` (`ExecutionBackend` Protocol, enums, result

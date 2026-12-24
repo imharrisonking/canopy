@@ -1,6 +1,6 @@
 # Training and evaluation
 
-Use the [root workflow guide](../README.md#train-and-evaluate-the-spacenet-2-baseline) for setup and commands, [experiment configs](../configs/experiments/README.md) for settings, [Workflows](WORKFLOWS.md) for the `canopy-workflow` CLI, and [cloud training](CLOUD_TRAINING.md) for Modal operation and recorded runs.
+Use the [root workflow guide](../README.md#train-and-evaluate-the-spacenet-2-baseline) for setup and commands, [experiment configs](../configs/experiments/README.md) for settings, [Workflows](WORKFLOWS.md) for the `canopy-workflow` CLI, [Single-GPU benchmarking](BENCHMARKING.md) for profiling and optimisation results, and [cloud training](CLOUD_TRAINING.md) for Modal operation and recorded runs.
 
 ## The workflow and split responsibilities
 

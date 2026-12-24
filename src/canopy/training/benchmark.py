@@ -506,6 +506,8 @@ def _run_torch_profiler(
     self_device_total_us = 0.0
     for event in averages:
         name = str(getattr(event, "key", "unknown"))
+        if name.startswith("ProfilerStep"):
+            continue
         event_device = getattr(event, "device_type", None)
         self_cpu_us = float(getattr(event, "self_cpu_time_total", 0.0))
         cpu_us = float(getattr(event, "cpu_time_total", 0.0))
@@ -515,8 +517,6 @@ def _run_torch_profiler(
             self_cpu_total_us += self_cpu_us
         if event_device == torch.autograd.DeviceType.CUDA:
             self_device_total_us += self_dev_us
-        if name.startswith("ProfilerStep"):
-            continue
         records.append(
             {
                 "name": name,
