@@ -49,6 +49,7 @@ class ModalAction(StrEnum):
     TRAIN = "train"
     EVALUATE = "evaluate"
     BENCHMARK = "benchmark"
+    COMPARE = "compare"
     PIPELINE = "pipeline"
 
 
@@ -313,6 +314,8 @@ class ExecutionBackend(Protocol):
         training_result: TrainingResult,
         *,
         split: EvaluationSplit,
+        threshold: float | None = None,
+        tune_threshold: bool = False,
         gallery_count: int = DEFAULT_GALLERY_COUNT,
         gallery_seed: int = DEFAULT_GALLERY_SEED,
     ) -> EvaluationResult:

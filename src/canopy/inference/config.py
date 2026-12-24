@@ -8,11 +8,19 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from canopy.models.spec import (
+    DEFAULT_IN_CHANNELS,
+    InputNormalization,
+    ModelArchitecture,
+    ModelSpec,
+    default_input_normalization,
+    validate_model_spec,
+)
+
 INFERENCE_CONFIG_SCHEMA_VERSION = 1
 BUNDLE_CONFIG_FILENAME = "inference-config.json"
 BUNDLE_WEIGHTS_FILENAME = "model.safetensors"
 
-DEFAULT_IN_CHANNELS = 3
 DEFAULT_BAND_ORDER: tuple[int, ...] = (1, 2, 3)
 DEFAULT_TILE_SIZE = 650
 DEFAULT_OVERLAP = 64
@@ -33,12 +41,6 @@ class ArtifactFormat(StrEnum):
     TRAINING_RUN = "training-run"
 
 
-class ModelArchitecture(StrEnum):
-    """Supported segmentation model architectures for inference."""
-
-    UNET = "unet"
-
-
 class InferenceError(ValueError):
     """Raised when an inference artifact, input raster, or option is invalid."""
 
@@ -49,7 +51,8 @@ class InferenceSettings:
 
     Attributes:
         architecture: Segmentation network architecture identifier.
-        base_channels: Width of the first U-Net encoder stage.
+        base_channels: Width of the first U-Net encoder stage, or ``None`` for
+            backbone-based models.
         in_channels: Expected number of input image bands.
         band_order: 1-based raster band indices to read in channel order.
         image_scale: Positive divisor normalizing raw digital numbers to floats.
@@ -57,10 +60,13 @@ class InferenceSettings:
         tile_size: Sliding-window tile width and height in pixels.
         overlap: Pixel overlap between adjacent inference windows for blending.
         min_area_m2: Minimum polygon area in square metres retained in GeoJSON.
+        backbone: Optional encoder backbone identifier for ``resnet_unet`` or
+            ``segformer``.
+        input_normalization: Model-side RGB channel normalization policy.
     """
 
     architecture: ModelArchitecture
-    base_channels: int
+    base_channels: int | None
     in_channels: int
     band_order: tuple[int, ...]
     image_scale: float
@@ -68,6 +74,8 @@ class InferenceSettings:
     tile_size: int = DEFAULT_TILE_SIZE
     overlap: int = DEFAULT_OVERLAP
     min_area_m2: float = DEFAULT_MIN_AREA_M2
+    backbone: str | None = None
+    input_normalization: InputNormalization = InputNormalization.NONE
 
 
 @dataclass(frozen=True)
@@ -126,13 +134,24 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
     Raises:
         InferenceError: If any field is out of range or inconsistent.
     """
-    if settings.base_channels < 1:
-        raise InferenceError("base_channels must be at least one")
     if settings.in_channels != DEFAULT_IN_CHANNELS:
         raise InferenceError(
             f"Inference currently requires {DEFAULT_IN_CHANNELS}-band RGB inputs; "
             f"received in_channels={settings.in_channels}"
         )
+    try:
+        validate_model_spec(
+            ModelSpec(
+                architecture=settings.architecture,
+                in_channels=settings.in_channels,
+                base_channels=settings.base_channels,
+                backbone=settings.backbone,
+                pretrained=False,
+                input_normalization=settings.input_normalization,
+            )
+        )
+    except ValueError as exc:
+        raise InferenceError(str(exc)) from exc
     if len(settings.band_order) != settings.in_channels:
         raise InferenceError(
             f"band_order length ({len(settings.band_order)}) must match "
@@ -181,16 +200,21 @@ def inference_settings_to_bundle_dict(
             else None
         ),
     }
+    model_payload: dict[str, object] = {
+        "architecture": settings.architecture.value,
+        "in_channels": settings.in_channels,
+        "input_normalization": settings.input_normalization.value,
+    }
+    if settings.base_channels is not None:
+        model_payload["base_channels"] = settings.base_channels
+    if settings.backbone is not None:
+        model_payload["backbone"] = settings.backbone
     return {
         "schema_version": INFERENCE_CONFIG_SCHEMA_VERSION,
         "weights_file": BUNDLE_WEIGHTS_FILENAME,
         "weights_format": "safetensors",
         "weights_sha256": provenance.weights_sha256,
-        "model": {
-            "architecture": settings.architecture.value,
-            "base_channels": settings.base_channels,
-            "in_channels": settings.in_channels,
-        },
+        "model": model_payload,
         "preprocessing": {
             "band_order": list(settings.band_order),
             "image_scale": settings.image_scale,
@@ -267,7 +291,42 @@ def parse_bundle_config(
             f"Unsupported model.architecture {architecture_raw!r} in {source_path}"
         ) from exc
 
-    base_channels = _require_int(model_section, "base_channels", source_path)
+    base_channels: int | None
+    if (
+        "base_channels" in model_section
+        and model_section["base_channels"] is not None
+        or architecture is ModelArchitecture.UNET
+    ):
+        base_channels = _require_int(model_section, "base_channels", source_path)
+    else:
+        base_channels = None
+
+    raw_backbone = model_section.get("backbone")
+    backbone: str | None
+    if raw_backbone is None:
+        backbone = None
+    elif not isinstance(raw_backbone, str) or not raw_backbone.strip():
+        raise InferenceError(
+            f"model.backbone must be a non-empty string: {source_path}"
+        )
+    else:
+        backbone = raw_backbone.strip()
+
+    raw_norm = model_section.get("input_normalization")
+    if raw_norm is None:
+        input_normalization = default_input_normalization(architecture)
+    elif not isinstance(raw_norm, str):
+        raise InferenceError(
+            f"model.input_normalization must be a string: {source_path}"
+        )
+    else:
+        try:
+            input_normalization = InputNormalization(raw_norm)
+        except ValueError as exc:
+            raise InferenceError(
+                f"Unsupported model.input_normalization {raw_norm!r} in {source_path}"
+            ) from exc
+
     in_channels = _require_int(
         model_section, "in_channels", source_path, default=DEFAULT_IN_CHANNELS
     )
@@ -294,6 +353,8 @@ def parse_bundle_config(
         tile_size=tile_size,
         overlap=overlap,
         min_area_m2=min_area_m2,
+        backbone=backbone,
+        input_normalization=input_normalization,
     )
     validate_inference_settings(settings)
 

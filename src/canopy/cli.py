@@ -41,11 +41,16 @@ from canopy.training.benchmark_policy import (
     DEFAULT_PROFILER_WAIT_STEPS,
     DEFAULT_PROFILER_WARMUP_STEPS,
 )
+from canopy.training.config import PrecisionMode
 
 DEFAULT_RAW_DIR = Path("data/raw")
 DEFAULT_PREPARED_DIR = Path("data/prepared")
 DEFAULT_RUNS_DIR = Path("runs")
 DEFAULT_INFERENCE_DEVICE = "cpu"
+DEFAULT_COMPARE_DISAGREEMENT_COUNT = 4
+DEFAULT_COMPARE_INFERENCE_WARMUP = 10
+DEFAULT_COMPARE_INFERENCE_TILES = 32
+DEFAULT_COMPARE_INFERENCE_REPEATS = 3
 
 
 def _train(args: argparse.Namespace) -> int:
@@ -160,7 +165,10 @@ def _evaluate(args: argparse.Namespace) -> int:
         The process status code: zero on success and two on workflow failure.
     """
     try:
-        from canopy.evaluation.runner import evaluate_checkpoint
+        from canopy.evaluation.runner import (
+            evaluate_checkpoint,
+            tune_validation_threshold,
+        )
         from canopy.training.engine import resolve_device
         from canopy.visualisation.training import render_prediction_gallery
     except ModuleNotFoundError as error:
@@ -176,11 +184,38 @@ def _evaluate(args: argparse.Namespace) -> int:
     try:
         checkpoint = args.checkpoint.resolve(strict=True)
         output_dir = args.output_dir or checkpoint.parent / "evaluation" / args.split
+        device = resolve_device(args.device)
+        resolved_threshold: float | None = args.threshold
+        sweep_path: Path | None = None
+        if args.tune_threshold:
+            if args.split != "validation":
+                raise ValueError(
+                    "--tune-threshold is only permitted on the validation split"
+                )
+            if resolved_threshold is not None:
+                raise ValueError(
+                    "Specify either --threshold or --tune-threshold, not both"
+                )
+            sweep_report = tune_validation_threshold(
+                args.manifest,
+                checkpoint,
+                device=device,
+                allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+            sweep_path = output_dir / "threshold-sweep.json"
+            sweep_path.write_text(
+                json.dumps(sweep_report, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            resolved_threshold = float(sweep_report["best_threshold"])
+
         report, examples = evaluate_checkpoint(
             args.manifest,
             checkpoint,
-            device=resolve_device(args.device),
+            device=device,
             split=args.split,
+            threshold=resolved_threshold,
             gallery_count=args.gallery_count,
             gallery_seed=args.gallery_seed,
             allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
@@ -199,7 +234,8 @@ def _evaluate(args: argparse.Namespace) -> int:
 
     metrics = report["metrics"]
     print(
-        f"Evaluated {report['split']} split from snapshot {report['dataset_snapshot_id']}"
+        f"Evaluated {report['split']} split from snapshot "
+        f"{report['dataset_snapshot_id']} (threshold={report['threshold']:.2f})"
     )
     print(
         "Metrics: "
@@ -208,8 +244,79 @@ def _evaluate(args: argparse.Namespace) -> int:
             for name in ("iou", "precision", "recall", "dice")
         )
     )
+    if sweep_path is not None:
+        print(f"Threshold sweep: {sweep_path}")
     print(f"Report: {report_path}")
     print(f"Prediction gallery ({len(gallery_pages)} pages): {gallery_pages[0]}")
+    return 0
+
+
+def _parse_compare_candidate(raw: str) -> tuple[str, Path, float | None]:
+    """Parse ``label=path`` or ``label=path@threshold`` CLI candidate spec."""
+    if "=" not in raw:
+        raise ValueError(
+            f"Candidate {raw!r} must have format 'label=path' or 'label=path@threshold'"
+        )
+    label, remainder = raw.split("=", 1)
+    label = label.strip()
+    if not label:
+        raise ValueError(f"Candidate label must be non-empty in {raw!r}")
+    threshold: float | None = None
+    path_str = remainder
+    if "@" in remainder:
+        path_str, threshold_raw = remainder.rsplit("@", 1)
+        try:
+            threshold = float(threshold_raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid threshold {threshold_raw!r} in candidate {raw!r}"
+            ) from exc
+    return label, Path(path_str.strip()), threshold
+
+
+def _compare(args: argparse.Namespace) -> int:
+    """Compare multiple trained models on the same frozen SpaceNet 2 split."""
+    try:
+        from canopy.evaluation.compare import ComparisonCandidate, compare_checkpoints
+        from canopy.training.engine import resolve_device
+    except ModuleNotFoundError as error:
+        if error.name == "torch":
+            print(
+                "canopy: training dependencies are not installed; run "
+                "`uv sync --locked --extra training`",
+                file=sys.stderr,
+            )
+            return 2
+        raise
+
+    try:
+        candidates = [
+            ComparisonCandidate(label=label, checkpoint_path=path, threshold=threshold)
+            for label, path, threshold in (
+                _parse_compare_candidate(item) for item in args.candidate
+            )
+        ]
+        report_path = compare_checkpoints(
+            args.manifest,
+            candidates,
+            device=resolve_device(args.device),
+            split=args.split,
+            output_dir=args.output_dir,
+            gallery_count=args.gallery_count,
+            gallery_seed=args.gallery_seed,
+            disagreement_count=args.disagreement_count,
+            inference_precision=PrecisionMode(args.inference_precision),
+            inference_warmup_tiles=args.inference_warmup_tiles,
+            inference_measure_tiles=args.inference_measure_tiles,
+            inference_repeats=args.inference_repeats,
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+        )
+    except (OSError, TypeError, ValueError, RuntimeError) as error:
+        print(f"canopy: {error}", file=sys.stderr)
+        return 2
+
+    print(f"Comparison report: {report_path}")
+    print(f"Comparison summary: {report_path.parent / 'comparison-summary.md'}")
     return 0
 
 
@@ -608,6 +715,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--split", choices=("validation", "test"), default="validation"
     )
     evaluate.add_argument("--output-dir", type=Path)
+    evaluate.add_argument(
+        "--threshold",
+        type=float,
+        help="optional foreground probability threshold override in [0, 1]",
+    )
+    evaluate.add_argument(
+        "--tune-threshold",
+        action="store_true",
+        help="validation-only: sweep thresholds to select best IoU before evaluating",
+    )
     evaluate.add_argument("--gallery-count", type=int, default=DEFAULT_GALLERY_COUNT)
     evaluate.add_argument("--gallery-seed", type=int, default=DEFAULT_GALLERY_SEED)
     evaluate.add_argument(
@@ -616,6 +733,56 @@ def build_parser() -> argparse.ArgumentParser:
         help="bypass the local host resource guard for heavy CPU evaluation",
     )
     evaluate.set_defaults(handler=_evaluate)
+
+    compare = subcommands.add_parser(
+        "compare",
+        help="compare multiple trained checkpoints on the same frozen split",
+    )
+    compare.add_argument("--manifest", type=Path, required=True)
+    compare.add_argument(
+        "--candidate",
+        action="append",
+        required=True,
+        help="repeatable candidate in format 'Label=/path/to/run[@threshold]'",
+    )
+    compare.add_argument("--device", required=True, choices=("cpu", "mps", "cuda"))
+    compare.add_argument(
+        "--split", choices=("validation", "test"), default="validation"
+    )
+    compare.add_argument("--output-dir", type=Path, required=True)
+    compare.add_argument("--gallery-count", type=int, default=DEFAULT_GALLERY_COUNT)
+    compare.add_argument("--gallery-seed", type=int, default=DEFAULT_GALLERY_SEED)
+    compare.add_argument(
+        "--disagreement-count",
+        type=int,
+        default=DEFAULT_COMPARE_DISAGREEMENT_COUNT,
+    )
+    compare.add_argument(
+        "--inference-precision",
+        choices=("fp32", "bf16", "fp16"),
+        default=PrecisionMode.FP32.value,
+    )
+    compare.add_argument(
+        "--inference-warmup-tiles",
+        type=int,
+        default=DEFAULT_COMPARE_INFERENCE_WARMUP,
+    )
+    compare.add_argument(
+        "--inference-measure-tiles",
+        type=int,
+        default=DEFAULT_COMPARE_INFERENCE_TILES,
+    )
+    compare.add_argument(
+        "--inference-repeats",
+        type=int,
+        default=DEFAULT_COMPARE_INFERENCE_REPEATS,
+    )
+    compare.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host resource guard for heavy CPU comparison",
+    )
+    compare.set_defaults(handler=_compare)
 
     infer = subcommands.add_parser(
         "infer",

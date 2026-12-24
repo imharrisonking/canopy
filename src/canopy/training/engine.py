@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import random
 import time
 from collections.abc import Callable
@@ -17,16 +18,20 @@ from torch import nn
 
 from canopy.evaluation.metrics import BinaryCounts
 from canopy.evaluation.runner import evaluate_model
-from canopy.models.unet import UNet
+from canopy.models.registry import build_model, count_parameters
+from canopy.models.spec import model_spec_from_config
 from canopy.resources import check_local_training_resources
 from canopy.training.config import (
     DEFAULT_CHANNELS_LAST,
     DEFAULT_COMPILE,
     DEFAULT_COMPILE_MODE,
+    DEFAULT_LR_SCHEDULER,
     DEFAULT_PERSISTENT_WORKERS,
     DEFAULT_PRECISION,
     DEFAULT_PREFETCH_FACTOR,
+    DEFAULT_WARMUP_EPOCHS,
     ExperimentConfig,
+    LRSchedulerMode,
     PrecisionMode,
     load_experiment_config,
     validate_spatial_split_matches_manifest,
@@ -152,6 +157,35 @@ def create_grad_scaler(
     if device.type == "cuda":
         return torch.amp.GradScaler("cuda", enabled=options.use_grad_scaler)
     return torch.amp.GradScaler("cpu", enabled=False)
+
+
+def create_lr_scheduler(
+    optimizer: torch.optim.Optimizer,
+    config: ExperimentConfig,
+) -> torch.optim.lr_scheduler.LRScheduler | None:
+    """Create the configured per-epoch learning-rate scheduler, if any.
+
+    Supports ``none`` (constant learning rate) and ``cosine`` (optional linear
+    warmup followed by cosine annealing down to 1% of the peak learning rate).
+    """
+    training = config["training"]
+    mode = LRSchedulerMode(training.get("lr_scheduler", DEFAULT_LR_SCHEDULER.value))
+    if mode is LRSchedulerMode.NONE:
+        return None
+    total_epochs = int(training["epochs"])
+    warmup_epochs = int(training.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS))
+    min_factor = 0.01
+
+    def _lr_factor(epoch_index: int) -> float:
+        if warmup_epochs > 0 and epoch_index < warmup_epochs:
+            return float(epoch_index + 1) / float(warmup_epochs + 1)
+        decay_span = max(1, total_epochs - warmup_epochs - 1)
+        progress = min(1.0, max(0.0, (epoch_index - warmup_epochs) / decay_span))
+        return min_factor + (1.0 - min_factor) * 0.5 * (
+            1.0 + math.cos(math.pi * progress)
+        )
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_factor)
 
 
 def prepare_model_for_training(
@@ -289,17 +323,45 @@ def train_model(
         len(train_dataset),
         len(validation_dataset),
     )
+    model_spec = model_spec_from_config(config["model"])
     check_local_training_resources(
         device_type=device.type,
         tile_count=len(train_dataset) + len(validation_dataset),
         epochs=int(config["training"]["epochs"]),
-        base_channels=int(config["model"]["base_channels"]),
+        base_channels=model_spec.base_channels,
+        model_architecture=model_spec.architecture.value,
+        model_backbone=model_spec.backbone,
         allow_heavy_local=allow_heavy_local,
     )
 
+    train_generator = torch.Generator().manual_seed(seed)
+    runtime_options = resolve_runtime_options(config, device)
+    train_loader = build_data_loader(
+        train_dataset,
+        batch_size=int(config["dataset"]["batch_size"]),
+        num_workers=int(config["dataset"]["num_workers"]),
+        shuffle=True,
+        generator=train_generator,
+        pin_memory=device.type == "cuda",
+        persistent_workers=runtime_options.persistent_workers,
+        prefetch_factor=runtime_options.prefetch_factor,
+    )
+    raw_model = build_model(model_spec, load_pretrained=resume_checkpoint is None).to(
+        device
+    )
+    param_counts = count_parameters(raw_model)
+
     if resume_checkpoint is None:
         run_dir = create_run_directory(
-            runs_dir, config, config_path, train_dataset, device
+            runs_dir,
+            config,
+            config_path,
+            train_dataset,
+            device,
+            parameter_count={
+                "total": param_counts.total,
+                "trainable": param_counts.trainable,
+            },
         )
     else:
         resume_checkpoint = resume_checkpoint.resolve(strict=True)
@@ -317,19 +379,6 @@ def train_model(
                 "Resume manifest does not match the original dataset snapshot"
             )
 
-    train_generator = torch.Generator().manual_seed(seed)
-    runtime_options = resolve_runtime_options(config, device)
-    train_loader = build_data_loader(
-        train_dataset,
-        batch_size=int(config["dataset"]["batch_size"]),
-        num_workers=int(config["dataset"]["num_workers"]),
-        shuffle=True,
-        generator=train_generator,
-        pin_memory=device.type == "cuda",
-        persistent_workers=runtime_options.persistent_workers,
-        prefetch_factor=runtime_options.prefetch_factor,
-    )
-    raw_model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
     if runtime_options.channels_last:
         raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(
@@ -337,6 +386,7 @@ def train_model(
         lr=float(config["training"]["learning_rate"]),
         weight_decay=float(config["training"].get("weight_decay", 0.0)),
     )
+    scheduler = create_lr_scheduler(optimizer, config)
     grad_scaler = create_grad_scaler(device, runtime_options)
     start_epoch = 1
     best_iou = -1.0
@@ -361,6 +411,8 @@ def train_model(
             )
         raw_model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+        if scheduler is not None and "scheduler_state_dict" in checkpoint:
+            scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
         if grad_scaler.is_enabled() and "grad_scaler_state_dict" in checkpoint:
             grad_scaler.load_state_dict(checkpoint["grad_scaler_state_dict"])
         start_epoch = int(checkpoint["epoch"]) + 1
@@ -376,9 +428,12 @@ def train_model(
     )
     total_epochs = int(config["training"]["epochs"])
     logger.info(
-        "Training run ready: run_dir=%s device=%s epochs=%d batch_size=%d "
-        "num_workers=%d precision=%s channels_last=%s compile=%s (%.2fs) resume=%s",
+        "Training run ready: run_dir=%s model=%s params=%d device=%s epochs=%d "
+        "batch_size=%d num_workers=%d precision=%s channels_last=%s compile=%s "
+        "(%.2fs) resume=%s",
         run_dir,
+        model_spec.architecture.value,
+        param_counts.total,
         device,
         total_epochs,
         int(config["dataset"]["batch_size"]),
@@ -399,7 +454,8 @@ def train_model(
     history_path = run_dir / "history.jsonl"
     for epoch in range(start_epoch, total_epochs + 1):
         epoch_started = time.perf_counter()
-        logger.info("Epoch %d/%d started", epoch, total_epochs)
+        epoch_lr = float(optimizer.param_groups[0]["lr"])
+        logger.info("Epoch %d/%d started (lr=%.6g)", epoch, total_epochs, epoch_lr)
         train_metrics = _train_epoch(
             train_model_handle,
             train_loader,
@@ -410,6 +466,8 @@ def train_model(
             runtime_options=runtime_options,
             grad_scaler=grad_scaler,
         )
+        if scheduler is not None:
+            scheduler.step()
         validation_metrics, _ = evaluate_model(
             raw_model,
             validation_dataset,
@@ -443,6 +501,7 @@ def train_model(
 
         epoch_record = {
             "epoch": epoch,
+            "learning_rate": epoch_lr,
             "train": train_metrics,
             "validation": validation_metrics,
             "best_model_updated": is_best,
@@ -460,6 +519,7 @@ def train_model(
                 best_loss,
                 train_generator,
                 grad_scaler=grad_scaler,
+                scheduler=scheduler,
             )
             logger.info(
                 "Saved resume checkpoint: epoch=%d path=%s", epoch, checkpoint_path

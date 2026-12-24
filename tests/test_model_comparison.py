@@ -1,0 +1,431 @@
+"""Offline tests for multi-architecture models, threshold tuning, and comparison."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import rasterio
+import torch
+from rasterio.transform import from_origin
+
+from canopy.cli import build_parser
+from canopy.evaluation.compare import (
+    ComparisonCandidate,
+    benchmark_checkpoint_inference,
+    compare_checkpoints,
+)
+from canopy.evaluation.runner import evaluate_checkpoint, tune_validation_threshold
+from canopy.inference.adapters import export_inference_bundle, load_inference_artifact
+from canopy.inference.predictor import predict_geotiff
+from canopy.models.registry import build_model, count_parameters
+from canopy.models.spec import (
+    InputNormalization,
+    ModelArchitecture,
+    ModelSpec,
+    model_spec_from_config,
+)
+from canopy.training.config import (
+    PrecisionMode,
+    load_experiment_config,
+    validate_experiment_config,
+)
+from canopy.training.engine import train_model
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_synthetic_snapshot(root: Path, *, tile_size: int = 65) -> Path:
+    """Create a tiny aligned multi-split SpaceNet-style snapshot on disk."""
+    images_dir = root / "images"
+    masks_dir = root / "masks"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    masks_dir.mkdir(parents=True, exist_ok=True)
+
+    rng = np.random.default_rng(7)
+    samples: list[dict[str, object]] = []
+    specs = [
+        ("tile_train_1", "train", True),
+        ("tile_train_2", "train", True),
+        ("tile_val_1", "validation", True),
+        ("tile_val_2", "validation", False),
+        ("tile_test_1", "test", True),
+        ("tile_test_2", "test", True),
+        ("tile_test_3", "test", False),
+    ]
+    transform = from_origin(450000.0, 5410000.0, 0.3, 0.3)
+    for idx, (tile_id, split, has_fg) in enumerate(specs):
+        image = rng.integers(100, 1800, size=(3, tile_size, tile_size), dtype=np.uint16)
+        mask = np.zeros((tile_size, tile_size), dtype=np.uint8)
+        if has_fg:
+            offset = (idx % 3) * 4
+            mask[12 + offset : 32 + offset, 14 + offset : 36 + offset] = 1
+            image[:, 12 + offset : 32 + offset, 14 + offset : 36 + offset] = 1950
+
+        img_rel = f"images/{tile_id}.tif"
+        mask_rel = f"masks/{tile_id}.tif"
+        with rasterio.open(
+            root / img_rel,
+            "w",
+            driver="GTiff",
+            height=tile_size,
+            width=tile_size,
+            count=3,
+            dtype="uint16",
+            crs="EPSG:32631",
+            transform=transform,
+        ) as dst:
+            dst.write(image)
+        with rasterio.open(
+            root / mask_rel,
+            "w",
+            driver="GTiff",
+            height=tile_size,
+            width=tile_size,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:32631",
+            transform=transform,
+            nodata=255,
+        ) as dst:
+            dst.write(mask, 1)
+        samples.append(
+            {
+                "tile_id": tile_id,
+                "split": split,
+                "image": img_rel,
+                "mask": mask_rel,
+            }
+        )
+
+    manifest = {
+        "schema_version": 1,
+        "snapshot_id": "synthetic-snapshot-0001",
+        "aoi": "AOI_3_Paris",
+        "preparation": {
+            "image_product": "PS-RGB",
+            "spatial_split": {"block_size_m": 1000.0},
+        },
+        "samples": samples,
+    }
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest_path
+
+
+def _write_config_toml(
+    path: Path,
+    *,
+    name: str,
+    model_toml: str,
+    epochs: int = 2,
+    lr_scheduler: str = "cosine",
+    warmup_epochs: int = 1,
+) -> Path:
+    path.write_text(
+        f"""schema_version = 1
+
+[experiment]
+name = "{name}"
+seed = 42
+
+[model]
+{model_toml}
+
+[dataset]
+image_scale = 2047.0
+block_size_m = 1000.0
+batch_size = 1
+num_workers = 0
+augment = false
+
+[training]
+epochs = {epochs}
+optimizer = "adamw"
+loss = "weighted_bce_with_logits"
+learning_rate = 0.0005
+weight_decay = 0.0001
+lr_scheduler = "{lr_scheduler}"
+warmup_epochs = {warmup_epochs}
+positive_weight = 5.0
+threshold = 0.5
+checkpoint_interval = 1
+""",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_all_checked_in_experiment_configs_validate() -> None:
+    """Every versioned TOML in configs/experiments/ must parse and validate cleanly."""
+    config_paths = sorted((PROJECT_ROOT / "configs" / "experiments").glob("*.toml"))
+    assert config_paths
+    for config_path in config_paths:
+        loaded = load_experiment_config(config_path)
+        validate_experiment_config(loaded)
+
+
+@pytest.mark.parametrize(
+    ("spec", "min_params"),
+    [
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.UNET,
+                base_channels=4,
+            ),
+            10_000,
+        ),
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.RESNET_UNET,
+                backbone="resnet18",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            10_000_000,
+        ),
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.SEGFORMER,
+                backbone="tiny",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            100_000,
+        ),
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.SEGFORMER,
+                backbone="nvidia/mit-b0",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            3_000_000,
+        ),
+    ],
+)
+def test_architectures_preserve_odd_spatial_dimensions(
+    spec: ModelSpec, min_params: int
+) -> None:
+    """All three model families preserve arbitrary odd dimensions (like 650x650)."""
+    model = build_model(spec, load_pretrained=False)
+    model.eval()
+    counts = count_parameters(model)
+    assert counts.total >= min_params
+    assert counts.trainable == counts.total
+    assert "_image_mean" not in model.state_dict()
+    assert "_image_std" not in model.state_dict()
+
+    inputs = torch.rand(1, 3, 65, 65)
+    with torch.inference_mode():
+        logits = model(inputs)
+    assert logits.shape == (1, 1, 65, 65)
+    assert torch.isfinite(logits).all()
+
+
+def test_model_spec_validation_rejects_invalid_combinations() -> None:
+    """Invalid architecture/backbone/pretrained combinations fail fast."""
+    with pytest.raises(ValueError, match="model.architecture"):
+        model_spec_from_config({"architecture": "unknown"})
+    with pytest.raises(ValueError, match="model.pretrained"):
+        model_spec_from_config(
+            {"architecture": "unet", "base_channels": 8, "pretrained": True}
+        )
+    with pytest.raises(ValueError, match="model.backbone"):
+        model_spec_from_config({"architecture": "resnet_unet", "backbone": "resnet999"})
+    with pytest.raises(ValueError, match="tiny"):
+        model_spec_from_config(
+            {"architecture": "segformer", "backbone": "tiny", "pretrained": True}
+        )
+
+
+def test_train_resume_bundle_infer_and_compare_offline(tmp_path: Path) -> None:
+    """Exercise training, cosine scheduler resume, threshold tuning, bundles, and compare."""
+    manifest_path = _write_synthetic_snapshot(tmp_path / "snapshot", tile_size=65)
+    runs_dir = tmp_path / "runs"
+
+    unet_cfg = _write_config_toml(
+        tmp_path / "unet.toml",
+        name="smoke-unet",
+        model_toml='architecture = "unet"\nbase_channels = 4',
+        epochs=1,
+        lr_scheduler="none",
+        warmup_epochs=0,
+    )
+    segformer_cfg = _write_config_toml(
+        tmp_path / "segformer.toml",
+        name="smoke-segformer",
+        model_toml=(
+            'architecture = "segformer"\n'
+            'backbone = "tiny"\n'
+            "pretrained = false\n"
+            'input_normalization = "imagenet"'
+        ),
+        epochs=2,
+        lr_scheduler="cosine",
+        warmup_epochs=1,
+    )
+    resnet_cfg = _write_config_toml(
+        tmp_path / "resnet.toml",
+        name="smoke-resnet",
+        model_toml=(
+            'architecture = "resnet_unet"\n'
+            'backbone = "resnet18"\n'
+            "pretrained = false\n"
+            'input_normalization = "imagenet"'
+        ),
+        epochs=1,
+        lr_scheduler="cosine",
+        warmup_epochs=0,
+    )
+
+    unet_run = train_model(
+        manifest_path, unet_cfg, device_name="cpu", runs_dir=runs_dir
+    )
+    segformer_run = train_model(
+        manifest_path, segformer_cfg, device_name="cpu", runs_dir=runs_dir
+    )
+    resnet_run = train_model(
+        manifest_path, resnet_cfg, device_name="cpu", runs_dir=runs_dir
+    )
+
+    # Verify parameter counts and learning rates recorded in provenance/history.
+    seg_meta = json.loads((segformer_run / "run.json").read_text(encoding="utf-8"))
+    assert seg_meta["parameter_count"]["total"] > 100_000
+    history_lines = [
+        json.loads(line)
+        for line in (segformer_run / "history.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip()
+    ]
+    assert len(history_lines) == 2
+    assert history_lines[0]["learning_rate"] < history_lines[1]["learning_rate"]
+
+    # Verify resume checkpoint preserves scheduler state cleanly.
+    resume_ckpt = torch.load(
+        segformer_run / "latest_checkpoint.pt", map_location="cpu", weights_only=True
+    )
+    assert "scheduler_state_dict" in resume_ckpt
+
+    # Verify validation threshold tuning and threshold override evaluation.
+    sweep = tune_validation_threshold(
+        manifest_path,
+        segformer_run / "best_model.pt",
+        device=torch.device("cpu"),
+        thresholds=(0.2, 0.5, 0.8),
+    )
+    assert sweep["split"] == "validation"
+    assert len(sweep["candidates"]) == 3
+    best_thr = float(sweep["best_threshold"])
+
+    eval_report, _ = evaluate_checkpoint(
+        manifest_path,
+        segformer_run / "best_model.pt",
+        device=torch.device("cpu"),
+        split="test",
+        threshold=best_thr,
+        gallery_count=2,
+    )
+    assert eval_report["threshold"] == best_thr
+    assert eval_report["threshold_source"] == "override"
+    assert (
+        eval_report["parameter_count"]["total"] == seg_meta["parameter_count"]["total"]
+    )
+
+    # Verify safetensors bundle export + offline tiled inference for both new models.
+    sample_image = tmp_path / "snapshot" / "images" / "tile_test_1.tif"
+    for run_dir, expected_arch in (
+        (segformer_run, ModelArchitecture.SEGFORMER),
+        (resnet_run, ModelArchitecture.RESNET_UNET),
+    ):
+        bundle_dir = tmp_path / f"bundle-{expected_arch.value}"
+        exported = export_inference_bundle(run_dir, bundle_dir, threshold=best_thr)
+        assert exported.weights_path.is_file()
+        loaded = load_inference_artifact(bundle_dir, device=torch.device("cpu"))
+        assert loaded.settings.architecture is expected_arch
+        assert loaded.settings.input_normalization is InputNormalization.IMAGENET
+        infer_res = predict_geotiff(
+            sample_image,
+            bundle_dir,
+            tmp_path / f"infer-{expected_arch.value}",
+            device="cpu",
+            tile_size=64,
+            overlap=16,
+        )
+        assert infer_res.mask_path.is_file()
+        assert infer_res.footprints_path.is_file()
+
+    # Verify single-tile inference latency benchmark.
+    latency = benchmark_checkpoint_inference(
+        manifest_path,
+        segformer_run,
+        device=torch.device("cpu"),
+        split="test",
+        precision=PrecisionMode.FP32,
+        warmup_tiles=1,
+        measure_tiles=2,
+        repeats=2,
+    )
+    assert latency["median_ms_per_tile"] > 0.0
+    assert latency["median_tiles_per_second"] > 0.0
+
+    # Verify multi-model side-by-side comparison and disagreement grid generation.
+    compare_dir = tmp_path / "comparison"
+    report_path = compare_checkpoints(
+        manifest_path,
+        [
+            ComparisonCandidate("U-Net", unet_run, threshold=0.5),
+            ComparisonCandidate("ResNet-18 U-Net", resnet_run, threshold=0.5),
+            ComparisonCandidate("SegFormer-Tiny", segformer_run, threshold=best_thr),
+        ],
+        device=torch.device("cpu"),
+        split="test",
+        output_dir=compare_dir,
+        gallery_count=3,
+        disagreement_count=2,
+        inference_warmup_tiles=1,
+        inference_measure_tiles=2,
+        inference_repeats=2,
+    )
+    assert report_path.is_file()
+    comparison = json.loads(report_path.read_text(encoding="utf-8"))
+    assert len(comparison["candidates"]) == 3
+    assert (compare_dir / "comparison-summary.md").is_file()
+    assert (compare_dir / "comparison-metrics.png").is_file()
+    assert (compare_dir / "comparison-gallery-01.jpg").is_file()
+    assert (compare_dir / "comparison-disagreements.jpg").is_file()
+
+
+def test_cli_evaluate_rejects_tune_threshold_on_test(tmp_path: Path) -> None:
+    """CLI must refuse --tune-threshold on the held-out test split."""
+    manifest_path = _write_synthetic_snapshot(tmp_path / "snapshot", tile_size=65)
+    unet_cfg = _write_config_toml(
+        tmp_path / "unet.toml",
+        name="smoke-unet",
+        model_toml='architecture = "unet"\nbase_channels = 4',
+        epochs=1,
+        lr_scheduler="none",
+        warmup_epochs=0,
+    )
+    run_dir = train_model(
+        manifest_path, unet_cfg, device_name="cpu", runs_dir=tmp_path / "runs"
+    )
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "evaluate",
+            "--manifest",
+            str(manifest_path),
+            "--checkpoint",
+            str(run_dir / "best_model.pt"),
+            "--device",
+            "cpu",
+            "--split",
+            "test",
+            "--tune-threshold",
+        ]
+    )
+    assert args.handler(args) == 2

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import random
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 import torch
@@ -21,7 +22,8 @@ from canopy.evaluation.policy import (
     GALLERY_FOREGROUND_NUMERATOR,
     GALLERY_SELECTION_STRATEGY,
 )
-from canopy.models.unet import UNet
+from canopy.models.registry import build_model, count_parameters
+from canopy.models.spec import model_spec_from_config
 from canopy.resources import check_local_evaluation_resources
 from canopy.training.config import (
     ExperimentConfig,
@@ -30,6 +32,14 @@ from canopy.training.config import (
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
 from canopy.training.losses import masked_binary_cross_entropy_sum
+
+DEFAULT_THRESHOLD_GRID: tuple[float, ...] = tuple(
+    round(0.10 + 0.05 * index, 2) for index in range(17)
+)
+THRESHOLD_SELECTION_RULE = (
+    "Maximize validation micro foreground IoU; break ties by highest Dice, "
+    "then closest to 0.50."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +54,36 @@ class PredictionExample(TypedDict):
     prediction: NDArray[np.bool_]
 
 
+class ThresholdCandidateRecord(TypedDict):
+    """Validation metrics evaluated at one candidate probability threshold."""
+
+    threshold: float
+    iou: float
+    dice: float
+    precision: float
+    recall: float
+    tp: int
+    fp: int
+    fn: int
+
+
+class ThresholdSweepReport(TypedDict):
+    """Reproducible validation threshold sweep results."""
+
+    dataset_snapshot_id: str
+    imagery_product: str
+    split: Literal["validation"]
+    checkpoint: str
+    best_epoch: int | None
+    device: str
+    selection_rule: str
+    default_threshold: float
+    default_metrics: ThresholdCandidateRecord
+    best_threshold: float
+    best_metrics: ThresholdCandidateRecord
+    candidates: list[ThresholdCandidateRecord]
+
+
 class EvaluationReport(TypedDict):
     """Metrics and provenance for an evaluated checkpoint."""
 
@@ -54,6 +94,9 @@ class EvaluationReport(TypedDict):
     best_epoch: int | None
     device: str
     threshold: float
+    threshold_source: NotRequired[str]
+    model: NotRequired[dict[str, object]]
+    parameter_count: NotRequired[dict[str, int]]
     aggregation: str
     empty_foreground_policy: str
     gallery: GallerySelectionReport
@@ -220,6 +263,7 @@ def evaluate_checkpoint(
     *,
     device: torch.device,
     split: Literal["validation", "test"],
+    threshold: float | None = None,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
     allow_heavy_local: bool = False,
@@ -235,6 +279,8 @@ def evaluate_checkpoint(
         checkpoint_path: Run-local ``best_model.pt`` state-dictionary file.
         device: Explicit device used for inference.
         split: Validation split, or frozen test split after model selection.
+        threshold: Optional validation-selected probability threshold override
+            in ``[0, 1]``. Defaults to ``config["training"]["threshold"]``.
         gallery_count: Maximum number of examples to return for review.
         gallery_seed: Seed used to sample foreground and empty tiles reproducibly.
         allow_heavy_local: Bypass the host resource guard for large local CPU runs.
@@ -255,6 +301,8 @@ def evaluate_checkpoint(
         checkpoint_path,
         device,
     )
+    if threshold is not None and not 0.0 <= threshold <= 1.0:
+        raise ValueError("threshold must be between zero and one")
     checkpoint_path = checkpoint_path.resolve(strict=True)
     run_dir = checkpoint_path.parent
     config_path = run_dir / "resolved-config.json"
@@ -286,16 +334,23 @@ def evaluate_checkpoint(
         tile_count=len(dataset),
         allow_heavy_local=allow_heavy_local,
     )
-    model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    model_spec = model_spec_from_config(config["model"])
+    model = build_model(model_spec, load_pretrained=False).to(device)
     state_dict = torch.load(checkpoint_path, map_location=device, weights_only=True)
     model.load_state_dict(state_dict)
+    param_counts = count_parameters(model)
+    resolved_threshold = (
+        float(config["training"]["threshold"])
+        if threshold is None
+        else float(threshold)
+    )
     metrics, examples = evaluate_model(
         model,
         dataset,
         device=device,
         batch_size=int(config["dataset"]["batch_size"]),
         num_workers=int(config["dataset"]["num_workers"]),
-        threshold=float(config["training"]["threshold"]),
+        threshold=resolved_threshold,
         positive_weight=float(config["training"]["positive_weight"]),
         capture_count=gallery_count,
         gallery_seed=gallery_seed,
@@ -310,7 +365,15 @@ def evaluate_checkpoint(
         "checkpoint": str(checkpoint_path),
         "best_epoch": best_metadata["epoch"] if best_metadata else None,
         "device": str(device),
-        "threshold": float(config["training"]["threshold"]),
+        "threshold": resolved_threshold,
+        "threshold_source": (
+            "override" if threshold is not None else "resolved-config.json"
+        ),
+        "model": dict(config["model"]),
+        "parameter_count": {
+            "total": param_counts.total,
+            "trainable": param_counts.trainable,
+        },
         "aggregation": "micro over all observed pixels in the selected split",
         "empty_foreground_policy": (
             "A zero denominator scores 1.0; nodata pixels are excluded."
@@ -325,9 +388,10 @@ def evaluate_checkpoint(
         "metrics": metrics,
     }
     logger.info(
-        "Evaluation complete: split=%s samples=%d loss=%.5f iou=%.5f "
-        "precision=%.5f recall=%.5f dice=%.5f",
+        "Evaluation complete: split=%s threshold=%.2f samples=%d loss=%.5f "
+        "iou=%.5f precision=%.5f recall=%.5f dice=%.5f",
         split,
+        resolved_threshold,
         int(metrics["sample_count"]),
         float(metrics["loss"]),
         float(metrics["iou"]),
@@ -336,3 +400,143 @@ def evaluate_checkpoint(
         float(metrics["dice"]),
     )
     return report, examples
+
+
+def tune_validation_threshold(
+    manifest_path: Path,
+    checkpoint_path: Path,
+    *,
+    device: torch.device,
+    thresholds: Sequence[float] = DEFAULT_THRESHOLD_GRID,
+    allow_heavy_local: bool = False,
+) -> ThresholdSweepReport:
+    """Sweep probability thresholds on the validation split in a single pass.
+
+    Selects the threshold maximizing micro foreground IoU on the validation
+    split (breaking ties by highest Dice, then proximity to 0.50). Never runs
+    on the held-out test split.
+
+    Args:
+        manifest_path: Prepared snapshot manifest.
+        checkpoint_path: Run-local ``best_model.pt`` weights file.
+        device: Explicit PyTorch device used for inference.
+        thresholds: Candidate probability thresholds in ``[0, 1]``.
+        allow_heavy_local: Bypass the host resource guard for large CPU runs.
+
+    Returns:
+        Structured sweep report with per-threshold metrics and selected best.
+
+    Raises:
+        ValueError: If candidate thresholds are empty or outside ``[0, 1]``,
+            or if the run config/manifest is invalid.
+    """
+    if not thresholds:
+        raise ValueError("thresholds must contain at least one candidate value")
+    unique_thresholds = sorted({round(float(value), 6) for value in thresholds})
+    if any(not 0.0 <= value <= 1.0 for value in unique_thresholds):
+        raise ValueError("All candidate thresholds must lie between zero and one")
+
+    checkpoint_path = checkpoint_path.resolve(strict=True)
+    run_dir = checkpoint_path.parent
+    config_path = run_dir / "resolved-config.json"
+    if not config_path.is_file():
+        raise ValueError(f"Checkpoint run is missing {config_path.name}")
+    config = cast(ExperimentConfig, json.loads(config_path.read_text(encoding="utf-8")))
+    validate_experiment_config(config)
+    validate_spatial_split_matches_manifest(config, manifest_path)
+    default_threshold = round(float(config["training"]["threshold"]), 6)
+    if default_threshold not in unique_thresholds:
+        unique_thresholds = sorted([*unique_thresholds, default_threshold])
+
+    best_metadata_path = run_dir / "best_model.json"
+    best_metadata = (
+        json.loads(best_metadata_path.read_text(encoding="utf-8"))
+        if best_metadata_path.is_file()
+        else None
+    )
+    dataset = SpaceNetDataset(
+        manifest_path,
+        "validation",
+        image_scale=float(config["dataset"]["image_scale"]),
+        augment=False,
+    )
+    check_local_evaluation_resources(
+        device_type=device.type,
+        tile_count=len(dataset),
+        allow_heavy_local=allow_heavy_local,
+    )
+    model_spec = model_spec_from_config(config["model"])
+    model = build_model(model_spec, load_pretrained=False).to(device)
+    state_dict = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    model.load_state_dict(state_dict)
+    model.eval()
+
+    loader = build_data_loader(
+        dataset,
+        batch_size=int(config["dataset"]["batch_size"]),
+        num_workers=int(config["dataset"]["num_workers"]),
+        shuffle=False,
+        pin_memory=device.type == "cuda",
+    )
+    accumulators = {value: BinaryCounts() for value in unique_thresholds}
+    with torch.inference_mode():
+        for images, targets, valid, _ in loader:
+            images = images.to(device, non_blocking=device.type == "cuda")
+            targets = targets.to(device, non_blocking=device.type == "cuda")
+            valid = valid.to(device, non_blocking=device.type == "cuda")
+            logits = model(images)
+            for value, counter in accumulators.items():
+                counter.update(logits, targets, valid, threshold=value)
+
+    candidates: list[ThresholdCandidateRecord] = []
+    for value in unique_thresholds:
+        score = accumulators[value].as_metrics()
+        candidates.append(
+            {
+                "threshold": value,
+                "iou": float(score["iou"]),
+                "dice": float(score["dice"]),
+                "precision": float(score["precision"]),
+                "recall": float(score["recall"]),
+                "tp": int(score["true_positive"]),
+                "fp": int(score["false_positive"]),
+                "fn": int(score["false_negative"]),
+            }
+        )
+
+    best_candidate = max(
+        candidates,
+        key=lambda item: (
+            item["iou"],
+            item["dice"],
+            -abs(item["threshold"] - 0.5),
+        ),
+    )
+    default_candidate = next(
+        item for item in candidates if item["threshold"] == default_threshold
+    )
+    logger.info(
+        "Validation threshold sweep complete: checkpoint=%s default=%.2f (IoU=%.5f) "
+        "best=%.2f (IoU=%.5f, P=%.4f, R=%.4f)",
+        checkpoint_path,
+        default_threshold,
+        default_candidate["iou"],
+        best_candidate["threshold"],
+        best_candidate["iou"],
+        best_candidate["precision"],
+        best_candidate["recall"],
+    )
+    return {
+        "dataset_snapshot_id": dataset.snapshot_id,
+        "imagery_product": dataset.imagery_product,
+        "split": "validation",
+        "checkpoint": str(checkpoint_path),
+        "best_epoch": best_metadata["epoch"] if best_metadata else None,
+        "device": str(device),
+        "selection_rule": THRESHOLD_SELECTION_RULE,
+        "default_threshold": default_threshold,
+        "default_metrics": default_candidate,
+        "best_threshold": best_candidate["threshold"],
+        "best_metrics": best_candidate,
+        "candidates": candidates,
+    }

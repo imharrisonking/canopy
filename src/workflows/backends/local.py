@@ -239,6 +239,8 @@ class LocalBackend:
         training_result: TrainingResult,
         *,
         split: EvaluationSplit,
+        threshold: float | None = None,
+        tune_threshold: bool = False,
         gallery_count: int = DEFAULT_GALLERY_COUNT,
         gallery_seed: int = DEFAULT_GALLERY_SEED,
     ) -> EvaluationResult:
@@ -248,22 +250,48 @@ class LocalBackend:
             staged_dataset: Local staged dataset handle.
             training_result: Completed training run.
             split: ``validation`` or ``test``.
+            threshold: Optional validation-selected threshold override.
+            tune_threshold: Validation-only threshold sweep before evaluating.
             gallery_count: Maximum tiles to render in the prediction gallery.
             gallery_seed: Seed for deterministic foreground/empty gallery sampling.
 
         Returns:
             Evaluation metrics and local artifact paths.
         """
-        from canopy.evaluation.runner import evaluate_checkpoint
+        from canopy.evaluation.runner import (
+            evaluate_checkpoint,
+            tune_validation_threshold,
+        )
         from canopy.training.engine import resolve_device
         from canopy.visualisation.training import render_prediction_gallery
 
         output_dir = training_result.local_run_dir / "evaluation" / split
+        device = resolve_device(self.device)
+        checkpoint_path = training_result.local_run_dir / "best_model.pt"
+        resolved_threshold = threshold
+        if tune_threshold:
+            if split is not EvaluationSplit.VALIDATION:
+                raise ValueError(
+                    "tune_threshold is only permitted on the validation split"
+                )
+            sweep = tune_validation_threshold(
+                staged_dataset.local_manifest,
+                checkpoint_path,
+                device=device,
+                allow_heavy_local=self.allow_heavy_local,
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / "threshold-sweep.json").write_text(
+                json.dumps(sweep, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            )
+            resolved_threshold = float(sweep["best_threshold"])
+
         report, examples = evaluate_checkpoint(
             staged_dataset.local_manifest,
-            training_result.local_run_dir / "best_model.pt",
-            device=resolve_device(self.device),
+            checkpoint_path,
+            device=device,
             split=split,
+            threshold=resolved_threshold,
             gallery_count=gallery_count,
             gallery_seed=gallery_seed,
             allow_heavy_local=self.allow_heavy_local,

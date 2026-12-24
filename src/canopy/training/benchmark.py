@@ -22,7 +22,8 @@ import torch
 from torch import Tensor
 
 from canopy.evaluation.metrics import BinaryCounts
-from canopy.models.unet import UNet
+from canopy.models.registry import build_model, count_parameters
+from canopy.models.spec import model_spec_from_config
 from canopy.resources import (
     BYTES_PER_GIB,
     SMOKE_MAX_TRAINING_TILES,
@@ -769,11 +770,14 @@ def benchmark_training(
         1, math.ceil(estimated_total_tiles / SMOKE_MAX_TRAINING_TILES)
     )
 
+    model_spec = model_spec_from_config(config["model"])
     check_local_training_resources(
         device_type=device.type,
         tile_count=len(train_dataset),
         epochs=effective_epochs,
-        base_channels=int(config["model"]["base_channels"]),
+        base_channels=model_spec.base_channels,
+        model_architecture=model_spec.architecture.value,
+        model_backbone=model_spec.backbone,
         allow_heavy_local=allow_heavy_local,
     )
 
@@ -803,7 +807,8 @@ def benchmark_training(
     )
 
     model_started = time.perf_counter()
-    raw_model = UNet(base_channels=int(config["model"]["base_channels"])).to(device)
+    raw_model = build_model(model_spec, load_pretrained=False).to(device)
+    param_counts = count_parameters(raw_model)
     if runtime_options.channels_last:
         raw_model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(
@@ -1053,6 +1058,10 @@ def benchmark_training(
         "environment": _collect_environment_metadata(),
         "settings": {
             "device": str(device),
+            "model_architecture": model_spec.architecture.value,
+            "model_backbone": model_spec.backbone,
+            "parameter_count_total": param_counts.total,
+            "parameter_count_trainable": param_counts.trainable,
             "batch_size": batch_size,
             "num_workers": num_workers,
             "persistent_workers": runtime_options.persistent_workers,

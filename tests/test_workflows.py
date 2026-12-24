@@ -256,7 +256,7 @@ def test_modal_backend_uploads_and_downloads_train_and_eval_artifacts(
     monkeypatch.setattr(
         backend,
         "_invoke_evaluate_remote",
-        lambda manifest, run_path, split, count, seed: (
+        lambda manifest, run_path, split, count, seed, *, threshold=None, tune_threshold=False: (
             f"{run_path}/evaluation/{split}/metrics.json"
         ),
     )

@@ -262,6 +262,8 @@ class FootprintPredictor:
             "settings": {
                 "architecture": settings.architecture.value,
                 "base_channels": settings.base_channels,
+                "backbone": settings.backbone,
+                "input_normalization": settings.input_normalization.value,
                 "in_channels": settings.in_channels,
                 "band_order": list(settings.band_order),
                 "image_scale": settings.image_scale,
