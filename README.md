@@ -60,7 +60,7 @@ The four tiles cover three 5 km spatial blocks (one train, one test, two validat
 
 ## Prepare a larger SpaceNet 2 snapshot
 
-SpaceNet 2's `PS-RGB/` imagery and `geojson_buildings/` labels for all four AOIs (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) are hosted publicly on `spacenet-dataset.s3.amazonaws.com` (CC BY-SA 4.0). Run the manual `canopy-workflow download <experiment>` command (or `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris`) to populate `data/raw/<AOI>/` locally or `/mnt/canopy/raw/<AOI>/` on the Modal Volume via concurrent `asyncio` HTTPS downloads — no AWS account or `awscli` required.
+SpaceNet 2's `PS-RGB/` imagery and `geojson_buildings/` labels for all four AOIs (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) are hosted publicly on `spacenet-dataset.s3.amazonaws.com` (CC BY-SA 4.0). Run the manual `canopy-workflow download <experiment>` command (or `modal run -m workflows.backends.modal --action download-raw --aois AOI_3_Paris`) to populate `data/raw/<AOI>/` locally or `/mnt/canopy/raw/<AOI>/` on the Modal Volume via concurrent `asyncio` HTTPS downloads — no AWS account or `awscli` required.
 
 Once raw AOIs exist under `data/raw/<AOI>/`, prepare a single- or multi-AOI snapshot into `data/prepared/<dataset.name>/`:
 
@@ -76,7 +76,7 @@ Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite
 
 ## Train and evaluate the SpaceNet 2 baseline
 
-See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled SpaceNet 2 Paris comparison across Plain U-Net (`0.4967` test IoU), pretrained ResNet-34 U-Net (`0.6918`), and SegFormer-B0 (`0.6913`).
+See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison across Plain U-Net (`0.4967` test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180`)**.
 
 Install the optional training dependency once:
 
@@ -164,10 +164,10 @@ uv run --extra workflows modal setup
 
 ```sh
 uv run --extra workflows modal volume create canopy-spacenet --version=2
-uv run --extra workflows modal run src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action download-raw \
   --aois AOI_3_Paris
-uv run --extra workflows modal run src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action prepare \
   --dataset-name paris-full-1km \
   --aois AOI_3_Paris
@@ -178,8 +178,7 @@ uv run --extra workflows modal run src/workflows/backends/modal.py \
 Commit your changes first (the adapter requires a clean Git checkout so the exact revision is recorded). Launch training on a Modal A10 GPU—add `--detach` so the run continues even if your terminal disconnects:
 
 ```sh
-uv run --extra workflows modal run --detach \
-  src/workflows/backends/modal.py \
+uv run --extra workflows modal run --detach -m workflows.backends.modal \
   --action train \
   --manifest datasets/paris-full-1km/manifest.json \
   --config spacenet2-unet-baseline.toml \
@@ -201,8 +200,7 @@ List the saved run folder in the Volume and run **validation** evaluation first:
 ```sh
 uv run --extra workflows modal volume ls canopy-spacenet runs/modal-paris-full-1km-baseline
 
-uv run --extra workflows modal run \
-  src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action evaluate \
   --manifest datasets/paris-full-1km/manifest.json \
   --run-path runs/modal-paris-full-1km-baseline/<RUN-FOLDER> \

@@ -80,7 +80,7 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 
 ### 3. Prepare and upload the full snapshot
 
-- For low-RAM/low-disk development machines, populate raw SpaceNet 2 AOIs and prepare the snapshot directly on the Modal Volume using the CPU-only Modal workers (either via `canopy-workflow download <experiment>` + `canopy-workflow run <experiment>` / `--detach`, or standalone `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris` followed by `--action prepare --dataset-name paris-full-1km --aois AOI_3_Paris`). Only `manifest.json` and `previews/` need to be downloaded locally to inspect split counts and QA maps.
+- For low-RAM/low-disk development machines, populate raw SpaceNet 2 AOIs and prepare the snapshot directly on the Modal Volume using the CPU-only Modal workers (either via `canopy-workflow download <experiment>` + `canopy-workflow run <experiment>` / `--detach`, or standalone `modal run -m workflows.backends.modal --action download-raw --aois AOI_3_Paris` followed by `--action prepare --dataset-name paris-full-1km --aois AOI_3_Paris`). Only `manifest.json` and `previews/` need to be downloaded locally to inspect split counts and QA maps.
 - Alternatively, on a workstation with sufficient local RAM and disk, prepare locally with `canopy prepare-spacenet2 --config configs/experiments/spacenet2-unet-baseline.toml` (reading from `data/raw/<AOI>/` and writing to `data/prepared/<dataset.name>/`) and upload to the Modal Volume. Do not use the four-tile fixture or a tiny `--max-tiles` subset for a benchmark run.
 - Inspect the manifest, split counts, `previews/split-map.png`, `previews/split-map-satellite.png` (or per-AOI split maps for multi-AOI snapshots), and `previews/label-gallery.png`. Record the snapshot ID and resolve any split or alignment concerns before training.
 - The Modal training function reads the prepared manifest and raster files from the mounted Volume; it does not fetch data during the training loop.
@@ -95,8 +95,11 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 | **Full AOI baseline (1 km stratified)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (28)** | **0.5099** | **0.6754** | **0.5740 / 0.8201** | **0.4744** |
 | Full AOI `opt-eager` (2 workers + BF16 + NHWC, 9.2 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.5336 (0.5458 @ 0.65) | 0.6959 | 0.6057 / 0.8176 | 0.4967 (@ 0.65) |
 | Full AOI `opt-combined` (+ `torch.compile`, 11.5 min) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (22) | 0.4982 | 0.6650 | 0.5863 / 0.7683 | — |
+| **Full AOI `efficientnet-b0-unet` (pretrained, 11.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.6723 (@ 0.75)** | **0.8041** | **0.7777 / 0.8322** | **0.6798 (@ 0.75)** |
 | **Full AOI `resnet34-unet` (pretrained, 10.9 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.6808 (@ 0.75)** | **0.8101** | **0.7830 / 0.8391** | **0.6918 (@ 0.75)** |
-| **Full AOI `segformer-b0` (pretrained, 8.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (23)** | **0.6793 (@ 0.85)** | **0.8090** | **0.7740 / 0.8474** | **0.6913 (@ 0.85)** |
+| **Full AOI `convnext-tiny-unet` (pretrained, 17.6 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.7103 (@ 0.85)** | **0.8306** | **0.8170 / 0.8447** | **0.7180 (@ 0.85)** |
+| **Full AOI `swin-v2-t-unet` (pretrained, 29.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (20)** | **0.6982 (@ 0.85)** | **0.8223** | **0.8160 / 0.8286** | **0.7013 (@ 0.85)** |
+| **Full AOI `segformer-b0` (pretrained NC ref, 8.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (23)** | **0.6793 (@ 0.85)** | **0.8090** | **0.7740 / 0.8474** | **0.6913 (@ 0.85)** |
 
 Key details for the frozen full-AOI 1 km baseline (`modal-paris-full-1km-baseline/20261211T111516.687867Z-spacenet2-unet-baseline`, commit `e97b1e4`):
 
@@ -123,8 +126,7 @@ uv run --locked --extra workflows canopy-workflow sync \
 You can also invoke the thin adapter directly for step-by-step debugging, calling the same `train_model` implementation as the local CLI:
 
 ```sh
-uv run --extra workflows modal run \
-  src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action train \
   --manifest datasets/paris-train-v1/manifest.json \
   --config spacenet2-unet-baseline.toml

@@ -279,7 +279,7 @@ def check_local_training_resources(
                 reasons=reasons,
                 guidance=(
                     "Run full or pilot training on Modal (compute.backend = 'modal' "
-                    "or `modal run src/workflows/backends/modal.py`), "
+                    "or `modal run -m workflows.backends.modal`), "
                     f"or pass {OVERRIDE_FLAG} to override."
                 ),
             )
@@ -330,7 +330,7 @@ def check_local_evaluation_resources(
                 ],
                 guidance=(
                     "Run evaluation on Modal (compute.backend = 'modal' or "
-                    "`modal run src/workflows/backends/modal.py --action evaluate`), "
+                    "`modal run -m workflows.backends.modal --action evaluate`), "
                     f"or pass {OVERRIDE_FLAG} to override."
                 ),
             )

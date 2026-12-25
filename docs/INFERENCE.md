@@ -21,8 +21,8 @@ Inference loads models through the `InferenceArtifactAdapter` protocol in
 
 1. **Portable weights-only bundle (`BundleArtifactAdapter`):** A directory
    containing `model.safetensors` and a versioned `inference-config.json`
-   (`schema_version = 1`, recording architecture—`unet`, `resnet_unet`, or
-   `segformer`—backbone/normalization settings, band order, `image_scale`,
+   (`schema_version = 1`, recording architecture—`unet`, `resnet_unet`,
+   `efficientnet_unet`, `convnext_unet`, `swin_unet`, or `segformer`—backbone/normalization settings, band order, `image_scale`,
    threshold, default tiling settings, provenance, and `weights_sha256`).
    Checksum verification runs automatically on load, and pretrained backbones
    are instantiated offline (`load_pretrained=False`) with zero network calls.

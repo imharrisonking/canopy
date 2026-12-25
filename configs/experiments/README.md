@@ -8,8 +8,11 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | --- | --- | ---: | ---: |
 | [`spacenet2-unet-baseline.toml`](spacenet2-unet-baseline.toml) | Full-AOI single-GPU U-Net baseline (`base_channels = 16`, eager FP32, `num_workers = 0`) | 1000 m | 30 |
 | [`spacenet2-unet-opt-eager.toml`](spacenet2-unet-opt-eager.toml) | Recommended optimised single-GPU U-Net config (`num_workers = 2`, persistent/prefetch, BF16, `channels_last`, 2.84× throughput) | 1000 m | 30 |
-| [`spacenet2-resnet34-unet.toml`](spacenet2-resnet34-unet.toml) | Pretrained `torchvision` ResNet-34 U-Net (`batch_size = 4`, `lr = 3e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC) | 1000 m | 30 |
-| [`spacenet2-segformer-b0.toml`](spacenet2-segformer-b0.toml) | Pretrained `nvidia/mit-b0` SegFormer (`batch_size = 4`, `lr = 2e-4`, cosine schedule with 2-ep warmup, BF16) | 1000 m | 30 |
+| [`spacenet2-resnet34-unet.toml`](spacenet2-resnet34-unet.toml) | Pretrained `torchvision` ResNet-34 U-Net (`batch_size = 4`, `lr = 3e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
+| [`spacenet2-efficientnet-b0-unet.toml`](spacenet2-efficientnet-b0-unet.toml) | Pretrained `torchvision` EfficientNet-B0 U-Net (`batch_size = 4`, `lr = 3e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
+| [`spacenet2-convnext-tiny-unet.toml`](spacenet2-convnext-tiny-unet.toml) | Pretrained `torchvision` ConvNeXt-Tiny U-Net (`batch_size = 4`, `lr = 2e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16, BSD-3-Clause) | 1000 m | 30 |
+| [`spacenet2-swin-v2-t-unet.toml`](spacenet2-swin-v2-t-unet.toml) | Pretrained `torchvision` Swin-V2-Tiny U-Net (`batch_size = 4`, `lr = 1.5e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16, BSD-3-Clause) | 1000 m | 30 |
+| [`spacenet2-segformer-b0.toml`](spacenet2-segformer-b0.toml) | Pretrained `nvidia/mit-b0` SegFormer (`batch_size = 4`, `lr = 2e-4`, cosine schedule with 2-ep warmup, BF16, NVIDIA Non-Commercial research ref) | 1000 m | 30 |
 | [`spacenet2-unet-opt-dataloader.toml`](spacenet2-unet-opt-dataloader.toml) | Isolated DataLoader tuning ablation (`num_workers = 2`, `persistent_workers`, `prefetch_factor = 2`) | 1000 m | 30 |
 | [`spacenet2-unet-opt-bf16.toml`](spacenet2-unet-opt-bf16.toml) | Isolated BF16 mixed-precision ablation (`precision = "bf16"`) | 1000 m | 30 |
 | [`spacenet2-unet-opt-channels-last.toml`](spacenet2-unet-opt-channels-last.toml) | Isolated NHWC layout ablation (`channels_last = true`) | 1000 m | 30 |
@@ -46,11 +49,11 @@ name = "spacenet2-unet-baseline"   # non-empty string; included in run folder na
 seed = 42                          # integer >= 0
 
 [model]
-architecture = "unet"              # "unet", "resnet_unet", or "segformer"
+architecture = "unet"              # "unet", "resnet_unet", "efficientnet_unet", "convnext_unet", "swin_unet", or "segformer"
 base_channels = 16                 # required positive int for "unet"
-# backbone = "resnet34"            # for "resnet_unet" ("resnet18", "resnet34") or "segformer" ("nvidia/mit-b0", "nvidia/mit-b1", "tiny")
-# pretrained = true                # optional bool for "resnet_unet" / "segformer" (always false during eval/inference)
-# input_normalization = "none"     # "none" (default for unet) or "imagenet" (default for resnet_unet / segformer)
+# backbone = "resnet34"            # "resnet18"/"resnet34", "efficientnet_b0", "convnext_tiny"/"convnext_small", "swin_v2_t"/"swin_t", or "nvidia/mit-b0"/"nvidia/mit-b1"/"tiny"
+# pretrained = true                # optional bool for pretrained architectures (always false during eval/inference)
+# input_normalization = "none"     # "none" (default for unet) or "imagenet" (default for pretrained backbones)
 
 [dataset]
 name = "paris-full-1km"            # optional logical snapshot name shared across experiments
