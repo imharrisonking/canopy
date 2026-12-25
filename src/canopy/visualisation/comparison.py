@@ -220,8 +220,9 @@ def render_comparison_summary_chart(
     metric_names = ("IoU", "Dice", "Precision", "Recall")
     colors = ("#1b7f5c", "#3b82f6", "#f59e0b", "#8b5cf6")
 
+    fig_width = max(12.5, 2.2 * len(labels) + 5.0)
     figure, (ax_quality, ax_cost) = plt.subplots(
-        1, 2, figsize=(12.5, 4.8), gridspec_kw={"width_ratios": [1.35, 1.0]}
+        1, 2, figsize=(fig_width, 5.1), gridspec_kw={"width_ratios": [1.35, 1.0]}
     )
 
     width = 0.19
@@ -238,13 +239,15 @@ def render_comparison_summary_chart(
                 f"{value:.3f}",
                 ha="center",
                 va="bottom",
-                fontsize=7.5,
+                fontsize=7.2,
                 rotation=90,
             )
 
+    tick_rotation = 18 if len(labels) > 4 else 0
+    tick_ha = "right" if len(labels) > 4 else "center"
     ax_quality.set_xticks(x)
-    ax_quality.set_xticklabels(labels, fontsize=9.5)
-    ax_quality.set_ylim(0.0, 1.15)
+    ax_quality.set_xticklabels(labels, fontsize=9.0, rotation=tick_rotation, ha=tick_ha)
+    ax_quality.set_ylim(0.0, 1.16)
     ax_quality.set_ylabel("Score (micro over observed pixels)")
     ax_quality.set_title("Held-out segmentation quality")
     ax_quality.grid(axis="y", linestyle="--", alpha=0.35)
@@ -258,19 +261,29 @@ def render_comparison_summary_chart(
         float(row["parameter_count"]["total"]) / 1_000_000.0  # type: ignore[index]
         for row in model_rows
     ]
-    bar_colors = ("#334155", "#0284c7", "#7c3aed", "#059669")[: len(labels)]
+    palette = (
+        "#334155",
+        "#0ea5e9",
+        "#0284c7",
+        "#059669",
+        "#d97706",
+        "#7c3aed",
+        "#e11d48",
+        "#4f46e5",
+    )
+    bar_colors = [palette[idx % len(palette)] for idx in range(len(labels))]
     bars_lat = ax_cost.bar(x, latencies, width=0.52, color=bar_colors)
     for bar, lat, params in zip(bars_lat, latencies, params_m, strict=True):
         ax_cost.text(
             bar.get_x() + bar.get_width() / 2.0,
             lat * 1.02 + 0.3,
-            f"{lat:.1f} ms\n({params:.2f}M params)",
+            f"{lat:.1f} ms\n({params:.1f}M)",
             ha="center",
             va="bottom",
-            fontsize=8.5,
+            fontsize=8.2,
         )
     ax_cost.set_xticks(x)
-    ax_cost.set_xticklabels(labels, fontsize=9.5)
+    ax_cost.set_xticklabels(labels, fontsize=9.0, rotation=tick_rotation, ha=tick_ha)
     ax_cost.set_ylim(0.0, max(latencies) * 1.28 + 1.0)
     ax_cost.set_ylabel("Median inference latency (ms / 650×650 tile)")
     ax_cost.set_title("Inference latency & model size")

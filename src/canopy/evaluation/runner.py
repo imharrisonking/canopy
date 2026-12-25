@@ -117,6 +117,12 @@ class _GallerySampler:
     """Maintain a deterministic reservoir of foreground and empty examples."""
 
     def __init__(self, count: int, seed: int) -> None:
+        """Configure foreground/empty gallery quotas and deterministic RNG.
+
+        Args:
+            count: Maximum number of examples retained across both categories.
+            seed: Deterministic seed governing reservoir replacement order.
+        """
         foreground_count = (
             count * GALLERY_FOREGROUND_NUMERATOR + GALLERY_FOREGROUND_DENOMINATOR - 1
         ) // GALLERY_FOREGROUND_DENOMINATOR

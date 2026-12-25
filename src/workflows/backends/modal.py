@@ -1027,6 +1027,13 @@ class ModalBackend:
         runs_dir: Path = DEFAULT_RUNS_DIR,
         volume_name: str = VOLUME_NAME,
     ) -> None:
+        """Configure local artifact download root and target Modal Volume.
+
+        Args:
+            runs_dir: Local parent directory for synced Modal run outputs.
+            volume_name: Name of the persistent Modal Volume (v2) hosting raw
+                AOIs, prepared datasets, and remote run folders.
+        """
         self.runs_dir = runs_dir
         self.volume_name = volume_name
 

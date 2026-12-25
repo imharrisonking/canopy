@@ -56,6 +56,13 @@ class LocalBackend:
         runs_dir: Path = DEFAULT_RUNS_DIR,
         allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL,
     ) -> None:
+        """Configure local execution device, run output root, and resource guards.
+
+        Args:
+            device: Explicit PyTorch device (``cpu``, ``mps``, or ``cuda``).
+            runs_dir: Parent directory where local training runs are created.
+            allow_heavy_local: Bypass local host RAM/CPU/disk resource guards.
+        """
         self.device = device
         self.runs_dir = runs_dir
         self.allow_heavy_local = allow_heavy_local

@@ -238,6 +238,10 @@ def check_local_training_resources(
         )
         or (model_architecture == "segformer" and model_backbone == "tiny")
         or (model_architecture == "resnet_unet" and model_backbone == "resnet18")
+        or (
+            model_architecture == "efficientnet_unet"
+            and model_backbone == "efficientnet_b0"
+        )
     )
     is_smoke = (
         tile_count <= SMOKE_MAX_TRAINING_TILES

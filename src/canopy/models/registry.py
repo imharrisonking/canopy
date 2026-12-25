@@ -7,8 +7,11 @@ from dataclasses import dataclass
 from torch import nn
 
 from canopy.models.spec import (
+    DEFAULT_CONVNEXT_BACKBONE,
+    DEFAULT_EFFICIENTNET_BACKBONE,
     DEFAULT_RESNET_BACKBONE,
     DEFAULT_SEGFORMER_BACKBONE,
+    DEFAULT_SWIN_BACKBONE,
     InputNormalization,
     ModelArchitecture,
     ModelSpec,
@@ -58,6 +61,33 @@ def build_model(
 
         return ResNetUNet(
             backbone=spec.backbone or DEFAULT_RESNET_BACKBONE,
+            pretrained=use_pretrained,
+            in_channels=spec.in_channels,
+            normalize_imagenet=normalize_imagenet,
+        )
+    if spec.architecture is ModelArchitecture.EFFICIENTNET_UNET:
+        from canopy.models.efficientnet_unet import EfficientNetUNet
+
+        return EfficientNetUNet(
+            backbone=spec.backbone or DEFAULT_EFFICIENTNET_BACKBONE,
+            pretrained=use_pretrained,
+            in_channels=spec.in_channels,
+            normalize_imagenet=normalize_imagenet,
+        )
+    if spec.architecture is ModelArchitecture.CONVNEXT_UNET:
+        from canopy.models.convnext_unet import ConvNeXtUNet
+
+        return ConvNeXtUNet(
+            backbone=spec.backbone or DEFAULT_CONVNEXT_BACKBONE,
+            pretrained=use_pretrained,
+            in_channels=spec.in_channels,
+            normalize_imagenet=normalize_imagenet,
+        )
+    if spec.architecture is ModelArchitecture.SWIN_UNET:
+        from canopy.models.swin_unet import SwinUNet
+
+        return SwinUNet(
+            backbone=spec.backbone or DEFAULT_SWIN_BACKBONE,
             pretrained=use_pretrained,
             in_channels=spec.in_channels,
             normalize_imagenet=normalize_imagenet,

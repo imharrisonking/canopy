@@ -15,6 +15,9 @@ class ModelArchitecture(StrEnum):
 
     UNET = "unet"
     RESNET_UNET = "resnet_unet"
+    EFFICIENTNET_UNET = "efficientnet_unet"
+    CONVNEXT_UNET = "convnext_unet"
+    SWIN_UNET = "swin_unet"
     SEGFORMER = "segformer"
 
 
@@ -32,6 +35,26 @@ class ResNetBackbone(StrEnum):
     RESNET34 = "resnet34"
 
 
+class EfficientNetBackbone(StrEnum):
+    """Supported torchvision EfficientNet encoder backbones."""
+
+    EFFICIENTNET_B0 = "efficientnet_b0"
+
+
+class ConvNeXtBackbone(StrEnum):
+    """Supported torchvision ConvNeXt encoder backbones."""
+
+    CONVNEXT_TINY = "convnext_tiny"
+    CONVNEXT_SMALL = "convnext_small"
+
+
+class SwinBackbone(StrEnum):
+    """Supported torchvision Swin Transformer encoder backbones."""
+
+    SWIN_V2_T = "swin_v2_t"
+    SWIN_T = "swin_t"
+
+
 class SegFormerBackbone(StrEnum):
     """Supported SegFormer encoder variants."""
 
@@ -41,6 +64,9 @@ class SegFormerBackbone(StrEnum):
 
 
 DEFAULT_RESNET_BACKBONE = ResNetBackbone.RESNET34
+DEFAULT_EFFICIENTNET_BACKBONE = EfficientNetBackbone.EFFICIENTNET_B0
+DEFAULT_CONVNEXT_BACKBONE = ConvNeXtBackbone.CONVNEXT_TINY
+DEFAULT_SWIN_BACKBONE = SwinBackbone.SWIN_V2_T
 DEFAULT_SEGFORMER_BACKBONE = SegFormerBackbone.MIT_B0
 
 
@@ -114,6 +140,39 @@ def validate_model_spec(spec: ModelSpec) -> None:
             ) from error
         return
 
+    if spec.architecture is ModelArchitecture.EFFICIENTNET_UNET:
+        backbone_value = spec.backbone or DEFAULT_EFFICIENTNET_BACKBONE.value
+        try:
+            EfficientNetBackbone(backbone_value)
+        except ValueError as error:
+            valid = ", ".join(member.value for member in EfficientNetBackbone)
+            raise ValueError(
+                f"model.backbone for efficientnet_unet must be one of: {valid}"
+            ) from error
+        return
+
+    if spec.architecture is ModelArchitecture.CONVNEXT_UNET:
+        backbone_value = spec.backbone or DEFAULT_CONVNEXT_BACKBONE.value
+        try:
+            ConvNeXtBackbone(backbone_value)
+        except ValueError as error:
+            valid = ", ".join(member.value for member in ConvNeXtBackbone)
+            raise ValueError(
+                f"model.backbone for convnext_unet must be one of: {valid}"
+            ) from error
+        return
+
+    if spec.architecture is ModelArchitecture.SWIN_UNET:
+        backbone_value = spec.backbone or DEFAULT_SWIN_BACKBONE.value
+        try:
+            SwinBackbone(backbone_value)
+        except ValueError as error:
+            valid = ", ".join(member.value for member in SwinBackbone)
+            raise ValueError(
+                f"model.backbone for swin_unet must be one of: {valid}"
+            ) from error
+        return
+
     if spec.architecture is ModelArchitecture.SEGFORMER:
         backbone_value = spec.backbone or DEFAULT_SEGFORMER_BACKBONE.value
         try:
@@ -170,6 +229,12 @@ def model_spec_from_config(model_config: Mapping[str, object]) -> ModelSpec:
     if raw_backbone is None:
         if architecture is ModelArchitecture.RESNET_UNET:
             backbone = DEFAULT_RESNET_BACKBONE.value
+        elif architecture is ModelArchitecture.EFFICIENTNET_UNET:
+            backbone = DEFAULT_EFFICIENTNET_BACKBONE.value
+        elif architecture is ModelArchitecture.CONVNEXT_UNET:
+            backbone = DEFAULT_CONVNEXT_BACKBONE.value
+        elif architecture is ModelArchitecture.SWIN_UNET:
+            backbone = DEFAULT_SWIN_BACKBONE.value
         elif architecture is ModelArchitecture.SEGFORMER:
             backbone = DEFAULT_SEGFORMER_BACKBONE.value
         else:
@@ -219,10 +284,15 @@ def describe_model(spec: ModelSpec) -> str:
     """Return a compact human-readable label for a ``ModelSpec``."""
     if spec.architecture is ModelArchitecture.UNET:
         return f"U-Net (base_channels={spec.base_channels})"
+    suffix = "pretrained" if spec.pretrained else "scratch"
     if spec.architecture is ModelArchitecture.RESNET_UNET:
-        suffix = "pretrained" if spec.pretrained else "scratch"
         return f"ResNet-UNet ({spec.backbone}, {suffix})"
+    if spec.architecture is ModelArchitecture.EFFICIENTNET_UNET:
+        return f"EfficientNet-UNet ({spec.backbone}, {suffix})"
+    if spec.architecture is ModelArchitecture.CONVNEXT_UNET:
+        return f"ConvNeXt-UNet ({spec.backbone}, {suffix})"
+    if spec.architecture is ModelArchitecture.SWIN_UNET:
+        return f"Swin-UNet ({spec.backbone}, {suffix})"
     if spec.architecture is ModelArchitecture.SEGFORMER:
-        suffix = "pretrained" if spec.pretrained else "scratch"
         return f"SegFormer ({spec.backbone}, {suffix})"
     return spec.architecture.value

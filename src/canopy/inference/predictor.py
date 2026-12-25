@@ -92,6 +92,12 @@ class FootprintPredictor:
     """Reusable building-footprint predictor backed by a loaded model artifact."""
 
     def __init__(self, artifact: LoadedInferenceArtifact) -> None:
+        """Wrap an already-loaded model artifact for repeated GeoTIFF inference.
+
+        Args:
+            artifact: Normalized model, validated settings, provenance, and
+                compute device returned by an artifact adapter.
+        """
         self.artifact = artifact
 
     @classmethod

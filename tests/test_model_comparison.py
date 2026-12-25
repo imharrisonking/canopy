@@ -188,6 +188,33 @@ def test_all_checked_in_experiment_configs_validate() -> None:
         ),
         (
             ModelSpec(
+                architecture=ModelArchitecture.EFFICIENTNET_UNET,
+                backbone="efficientnet_b0",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            5_000_000,
+        ),
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.CONVNEXT_UNET,
+                backbone="convnext_tiny",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            28_000_000,
+        ),
+        (
+            ModelSpec(
+                architecture=ModelArchitecture.SWIN_UNET,
+                backbone="swin_v2_t",
+                pretrained=False,
+                input_normalization=InputNormalization.IMAGENET,
+            ),
+            28_000_000,
+        ),
+        (
+            ModelSpec(
                 architecture=ModelArchitecture.SEGFORMER,
                 backbone="tiny",
                 pretrained=False,
@@ -235,6 +262,16 @@ def test_model_spec_validation_rejects_invalid_combinations() -> None:
         )
     with pytest.raises(ValueError, match="model.backbone"):
         model_spec_from_config({"architecture": "resnet_unet", "backbone": "resnet999"})
+    with pytest.raises(ValueError, match="model.backbone"):
+        model_spec_from_config(
+            {"architecture": "efficientnet_unet", "backbone": "efficientnet_b9"}
+        )
+    with pytest.raises(ValueError, match="model.backbone"):
+        model_spec_from_config(
+            {"architecture": "convnext_unet", "backbone": "convnext_xl"}
+        )
+    with pytest.raises(ValueError, match="model.backbone"):
+        model_spec_from_config({"architecture": "swin_unet", "backbone": "swin_xl"})
     with pytest.raises(ValueError, match="tiny"):
         model_spec_from_config(
             {"architecture": "segformer", "backbone": "tiny", "pretrained": True}
