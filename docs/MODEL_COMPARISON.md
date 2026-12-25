@@ -1,6 +1,6 @@
 # Model comparison: U-Net, ResNet-34 U-Net, and SegFormer-B0
 
-This report compares three building-footprint segmentation architectures—a plain U-Net trained from scratch, a pretrained ResNet-34 U-Net, and a compact pretrained SegFormer-B0—under controlled conditions on the frozen SpaceNet 2 `AOI_3_Paris` 1 km spatial split ([issue #4](https://github.com/imharrisonking/canopy/issues/4)). All models use the same Canopy training, validation, evaluation, and inference entry points, differing only through versioned experiment configs in [`configs/experiments/`](../configs/experiments/README.md).
+This report compares three building-footprint segmentation architectures—a plain U-Net trained from scratch, a pretrained ResNet-34 U-Net, and a compact pretrained SegFormer-B0—under controlled conditions on the frozen SpaceNet 2 `AOI_3_Paris` 1 km spatial split ([issue #4](https://github.com/imharrisonking/canopy/issues/4)). All models use the same Canopy training, validation, evaluation, and inference entry points, differing only through versioned experiment configs in [`configs/experiments/`](../configs/experiments/README.md). For a narrative walkthrough of the experiment and figures, see [Tutorial 03: Comparing Transfer Learning and a Vision Transformer on SpaceNet 2](../tutorials/03-comparing-transfer-learning-and-transformers.md).
 
 ## Executive summary
 
