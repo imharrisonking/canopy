@@ -10,6 +10,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from canopy.models.spec import ModelSpec
+
 BYTES_PER_GIB = 1024**3
 
 SMOKE_MAX_PREPARATION_TILES = 32
@@ -203,9 +205,7 @@ def check_local_training_resources(
     device_type: str,
     tile_count: int,
     epochs: int,
-    base_channels: int | None = None,
-    model_architecture: str = "unet",
-    model_backbone: str | None = None,
+    model_spec: ModelSpec,
     allow_heavy_local: bool = False,
     host: HostResources | None = None,
 ) -> None:
@@ -218,10 +218,7 @@ def check_local_training_resources(
         device_type: Resolved PyTorch device type (for example ``cpu`` or ``cuda``).
         tile_count: Combined training and validation tile count.
         epochs: Total configured training epochs.
-        base_channels: Base U-Net channel width from the experiment config, or
-            ``None`` for backbone-based architectures.
-        model_architecture: Configured segmentation architecture identifier.
-        model_backbone: Optional encoder backbone name for smoke-size detection.
+        model_spec: Validated concrete model architecture specification.
         allow_heavy_local: When ``True``, bypass the guard explicitly.
         host: Optional pre-inspected host resources (primarily for testing).
 
@@ -230,23 +227,10 @@ def check_local_training_resources(
     """
     if allow_heavy_local or device_type != "cpu":
         return
-    small_model = (
-        (
-            model_architecture == "unet"
-            and base_channels is not None
-            and base_channels <= SMOKE_MAX_TRAINING_BASE_CHANNELS
-        )
-        or (model_architecture == "segformer" and model_backbone == "tiny")
-        or (model_architecture == "resnet_unet" and model_backbone == "resnet18")
-        or (
-            model_architecture == "efficientnet_unet"
-            and model_backbone == "efficientnet_b0"
-        )
-    )
     is_smoke = (
         tile_count <= SMOKE_MAX_TRAINING_TILES
         and epochs <= SMOKE_MAX_TRAINING_EPOCHS
-        and small_model
+        and model_spec.is_smoke_scale(SMOKE_MAX_TRAINING_BASE_CHANNELS)
     )
     if is_smoke:
         return
@@ -267,15 +251,12 @@ def check_local_training_resources(
             f"(minimum {MIN_CPU_TRAINING_CORES} for non-smoke CPU training)"
         )
     if reasons:
-        model_label = (
-            f"base_channels={base_channels}"
-            if model_architecture == "unet"
-            else f"model={model_architecture}:{model_backbone or 'default'}"
-        )
         raise ResourceGuardError(
             _format_guard_error(
                 operation="local CPU training",
-                workload=(f"{tile_count} tiles, {epochs} epochs, {model_label}"),
+                workload=(
+                    f"{tile_count} tiles, {epochs} epochs, {model_spec.describe()}"
+                ),
                 reasons=reasons,
                 guidance=(
                     "Run full or pilot training on Modal (compute.backend = 'modal' "

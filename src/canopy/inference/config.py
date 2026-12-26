@@ -9,12 +9,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from canopy.models.spec import (
-    DEFAULT_IN_CHANNELS,
+    RGB_IN_CHANNELS,
     InputNormalization,
     ModelArchitecture,
     ModelSpec,
-    default_input_normalization,
-    validate_model_spec,
+    model_spec_from_config,
 )
 
 INFERENCE_CONFIG_SCHEMA_VERSION = 1
@@ -50,32 +49,37 @@ class InferenceSettings:
     """Validated model, preprocessing, tiling, and post-processing parameters.
 
     Attributes:
-        architecture: Segmentation network architecture identifier.
-        base_channels: Width of the first U-Net encoder stage, or ``None`` for
-            backbone-based models.
-        in_channels: Expected number of input image bands.
+        model: Concrete validated segmentation model specification.
         band_order: 1-based raster band indices to read in channel order.
         image_scale: Positive divisor normalizing raw digital numbers to floats.
         threshold: Probability threshold classifying building foreground.
         tile_size: Sliding-window tile width and height in pixels.
         overlap: Pixel overlap between adjacent inference windows for blending.
         min_area_m2: Minimum polygon area in square metres retained in GeoJSON.
-        backbone: Optional encoder backbone identifier for ``resnet_unet`` or
-            ``segformer``.
-        input_normalization: Model-side RGB channel normalization policy.
     """
 
-    architecture: ModelArchitecture
-    base_channels: int | None
-    in_channels: int
+    model: ModelSpec
     band_order: tuple[int, ...]
     image_scale: float
     threshold: float
     tile_size: int = DEFAULT_TILE_SIZE
     overlap: int = DEFAULT_OVERLAP
     min_area_m2: float = DEFAULT_MIN_AREA_M2
-    backbone: str | None = None
-    input_normalization: InputNormalization = InputNormalization.NONE
+
+    @property
+    def architecture(self) -> ModelArchitecture:
+        """Return the configured segmentation architecture."""
+        return self.model.architecture
+
+    @property
+    def in_channels(self) -> int:
+        """Return the expected number of input image bands."""
+        return self.model.in_channels
+
+    @property
+    def input_normalization(self) -> InputNormalization:
+        """Return the model-side RGB channel normalization policy."""
+        return self.model.input_normalization
 
 
 @dataclass(frozen=True)
@@ -134,24 +138,11 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
     Raises:
         InferenceError: If any field is out of range or inconsistent.
     """
-    if settings.in_channels != DEFAULT_IN_CHANNELS:
+    if settings.in_channels != RGB_IN_CHANNELS:
         raise InferenceError(
-            f"Inference currently requires {DEFAULT_IN_CHANNELS}-band RGB inputs; "
+            f"Inference currently requires {RGB_IN_CHANNELS}-band RGB inputs; "
             f"received in_channels={settings.in_channels}"
         )
-    try:
-        validate_model_spec(
-            ModelSpec(
-                architecture=settings.architecture,
-                in_channels=settings.in_channels,
-                base_channels=settings.base_channels,
-                backbone=settings.backbone,
-                pretrained=False,
-                input_normalization=settings.input_normalization,
-            )
-        )
-    except ValueError as exc:
-        raise InferenceError(str(exc)) from exc
     if len(settings.band_order) != settings.in_channels:
         raise InferenceError(
             f"band_order length ({len(settings.band_order)}) must match "
@@ -200,21 +191,12 @@ def inference_settings_to_bundle_dict(
             else None
         ),
     }
-    model_payload: dict[str, object] = {
-        "architecture": settings.architecture.value,
-        "in_channels": settings.in_channels,
-        "input_normalization": settings.input_normalization.value,
-    }
-    if settings.base_channels is not None:
-        model_payload["base_channels"] = settings.base_channels
-    if settings.backbone is not None:
-        model_payload["backbone"] = settings.backbone
     return {
         "schema_version": INFERENCE_CONFIG_SCHEMA_VERSION,
         "weights_file": BUNDLE_WEIGHTS_FILENAME,
         "weights_format": "safetensors",
         "weights_sha256": provenance.weights_sha256,
-        "model": model_payload,
+        "model": settings.model.to_config_dict(),
         "preprocessing": {
             "band_order": list(settings.band_order),
             "image_scale": settings.image_scale,
@@ -281,55 +263,11 @@ def parse_bundle_config(
     preprocessing = _require_table(raw, "preprocessing", source_path)
     inference = _require_table(raw, "inference", source_path)
 
-    architecture_raw = model_section.get("architecture")
-    if not isinstance(architecture_raw, str):
-        raise InferenceError(f"model.architecture must be a string: {source_path}")
     try:
-        architecture = ModelArchitecture(architecture_raw)
-    except ValueError as exc:
-        raise InferenceError(
-            f"Unsupported model.architecture {architecture_raw!r} in {source_path}"
-        ) from exc
+        model_spec = model_spec_from_config(model_section, allow_pretrained=False)
+    except (TypeError, ValueError) as exc:
+        raise InferenceError(f"{exc}: {source_path}") from exc
 
-    base_channels: int | None
-    if (
-        "base_channels" in model_section
-        and model_section["base_channels"] is not None
-        or architecture is ModelArchitecture.UNET
-    ):
-        base_channels = _require_int(model_section, "base_channels", source_path)
-    else:
-        base_channels = None
-
-    raw_backbone = model_section.get("backbone")
-    backbone: str | None
-    if raw_backbone is None:
-        backbone = None
-    elif not isinstance(raw_backbone, str) or not raw_backbone.strip():
-        raise InferenceError(
-            f"model.backbone must be a non-empty string: {source_path}"
-        )
-    else:
-        backbone = raw_backbone.strip()
-
-    raw_norm = model_section.get("input_normalization")
-    if raw_norm is None:
-        input_normalization = default_input_normalization(architecture)
-    elif not isinstance(raw_norm, str):
-        raise InferenceError(
-            f"model.input_normalization must be a string: {source_path}"
-        )
-    else:
-        try:
-            input_normalization = InputNormalization(raw_norm)
-        except ValueError as exc:
-            raise InferenceError(
-                f"Unsupported model.input_normalization {raw_norm!r} in {source_path}"
-            ) from exc
-
-    in_channels = _require_int(
-        model_section, "in_channels", source_path, default=DEFAULT_IN_CHANNELS
-    )
     band_order = _require_int_tuple(
         preprocessing, "band_order", source_path, default=DEFAULT_BAND_ORDER
     )
@@ -344,17 +282,13 @@ def parse_bundle_config(
     )
 
     settings = InferenceSettings(
-        architecture=architecture,
-        base_channels=base_channels,
-        in_channels=in_channels,
+        model=model_spec,
         band_order=band_order,
         image_scale=image_scale,
         threshold=threshold,
         tile_size=tile_size,
         overlap=overlap,
         min_area_m2=min_area_m2,
-        backbone=backbone,
-        input_normalization=input_normalization,
     )
     validate_inference_settings(settings)
 

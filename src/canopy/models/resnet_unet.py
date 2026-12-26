@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import torch
+from typing import assert_never
+
 from torch import Tensor, nn
 from torch.nn import functional
 from torchvision.models import (
@@ -12,16 +13,20 @@ from torchvision.models import (
     resnet34,
 )
 
-from canopy.models.spec import DEFAULT_RESNET_BACKBONE, ResNetBackbone
+from canopy.models.base import (
+    BINARY_OUTPUT_CHANNELS,
+    DEFAULT_DECODER_CHANNELS,
+    PretrainedSegmentationModel,
+    validate_decoder_channels,
+)
+from canopy.models.spec import RGB_IN_CHANNELS, ResNetBackbone
 from canopy.models.unet import DoubleConv, UpBlock
 
-DEFAULT_RESNET_IN_CHANNELS = 3
-DEFAULT_RESNET_DECODER_CHANNELS: tuple[int, int, int, int] = (256, 128, 64, 32)
-IMAGENET_CHANNEL_MEAN: tuple[float, float, float] = (0.485, 0.456, 0.406)
-IMAGENET_CHANNEL_STD: tuple[float, float, float] = (0.229, 0.224, 0.225)
+# ResNet-18 / ResNet-34 stage widths at strides (2, 4, 8, 16, 32).
+RESNET_BASIC_STAGE_CHANNELS: tuple[int, int, int, int, int] = (64, 64, 128, 256, 512)
 
 
-class ResNetUNet(nn.Module):
+class ResNetUNet(PretrainedSegmentationModel):
     """U-Net with a torchvision ResNet encoder and bilinear skip decoder.
 
     Accepts arbitrary spatial dimensions (including 650 x 650 SpaceNet 2 tiles)
@@ -31,74 +36,57 @@ class ResNetUNet(nn.Module):
     Attributes:
         backbone: Resolved ResNet backbone identifier.
         in_channels: Expected input band count (must be 3 for RGB ResNet).
+        decoder_channels: Channel widths for the four U-Net decoder stages.
         normalize_imagenet: Whether inputs are standardized with ImageNet
             per-channel mean and standard deviation before the encoder stem.
     """
 
-    _image_mean: Tensor
-    _image_std: Tensor
-
     def __init__(
         self,
         *,
-        backbone: ResNetBackbone | str = DEFAULT_RESNET_BACKBONE,
-        pretrained: bool = True,
-        in_channels: int = DEFAULT_RESNET_IN_CHANNELS,
-        decoder_channels: tuple[int, int, int, int] = DEFAULT_RESNET_DECODER_CHANNELS,
-        normalize_imagenet: bool = True,
+        backbone: ResNetBackbone,
+        pretrained: bool,
+        normalize_imagenet: bool,
+        in_channels: int = RGB_IN_CHANNELS,
+        decoder_channels: tuple[int, int, int, int] = DEFAULT_DECODER_CHANNELS,
     ) -> None:
         """Initialize the ResNet encoder stages, U-Net decoder, and output head.
 
         Args:
-            backbone: ResNet variant (``resnet18`` or ``resnet34``).
-            pretrained: Whether to load torchvision ImageNet-1k weights. Set
+            backbone: ResNet variant (``ResNetBackbone.RESNET18`` or
+                ``ResNetBackbone.RESNET34``).
+            pretrained: Whether to load torchvision ImageNet-1k weights. Pass
                 ``False`` when loading fine-tuned checkpoints or running offline
                 tests.
+            normalize_imagenet: Standardize scaled ``[0, 1]`` RGB inputs using
+                ImageNet channel statistics inside ``forward``.
             in_channels: Expected number of RGB input bands (must be 3).
             decoder_channels: Output channel widths for the four U-Net decoder
                 stages from deepest (stride 16) to shallowest (stride 2).
-            normalize_imagenet: Standardize scaled ``[0, 1]`` RGB inputs using
-                ImageNet channel statistics inside ``forward``.
 
         Raises:
-            ValueError: If ``in_channels`` is not 3, ``backbone`` is unknown,
-                or ``decoder_channels`` does not have four positive widths.
+            ValueError: If ``in_channels`` is not 3 or ``decoder_channels`` does
+                not have four positive widths.
         """
-        super().__init__()
-        if in_channels != DEFAULT_RESNET_IN_CHANNELS:
-            raise ValueError(
-                f"ResNetUNet requires {DEFAULT_RESNET_IN_CHANNELS} RGB input channels; "
-                f"received {in_channels}"
-            )
-        if len(decoder_channels) != 4 or any(width < 1 for width in decoder_channels):
-            raise ValueError(
-                "decoder_channels must contain exactly four positive integers"
-            )
-        resolved_backbone = ResNetBackbone(backbone)
-        self.backbone = resolved_backbone
-        self.in_channels = in_channels
+        super().__init__(
+            in_channels=in_channels,
+            normalize_imagenet=normalize_imagenet,
+        )
+        validate_decoder_channels(decoder_channels)
+        self.backbone = backbone
         self.decoder_channels = decoder_channels
-        self.normalize_imagenet = normalize_imagenet
 
-        self.register_buffer(
-            "_image_mean",
-            torch.tensor(IMAGENET_CHANNEL_MEAN, dtype=torch.float32).view(1, 3, 1, 1),
-            persistent=False,
-        )
-        self.register_buffer(
-            "_image_std",
-            torch.tensor(IMAGENET_CHANNEL_STD, dtype=torch.float32).view(1, 3, 1, 1),
-            persistent=False,
-        )
-
-        if resolved_backbone is ResNetBackbone.RESNET18:
-            encoder = resnet18(
-                weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None
-            )
-        else:
-            encoder = resnet34(
-                weights=ResNet34_Weights.IMAGENET1K_V1 if pretrained else None
-            )
+        match backbone:
+            case ResNetBackbone.RESNET18:
+                encoder = resnet18(
+                    weights=ResNet18_Weights.IMAGENET1K_V1 if pretrained else None
+                )
+            case ResNetBackbone.RESNET34:
+                encoder = resnet34(
+                    weights=ResNet34_Weights.IMAGENET1K_V1 if pretrained else None
+                )
+            case _:
+                assert_never(backbone)
 
         self.stem = nn.Sequential(encoder.conv1, encoder.bn1, encoder.relu)
         self.maxpool = encoder.maxpool
@@ -107,12 +95,15 @@ class ResNetUNet(nn.Module):
         self.encoder3 = encoder.layer3
         self.encoder4 = encoder.layer4
 
-        self.decoder4 = UpBlock(512, 256, decoder_channels[0])
-        self.decoder3 = UpBlock(decoder_channels[0], 128, decoder_channels[1])
-        self.decoder2 = UpBlock(decoder_channels[1], 64, decoder_channels[2])
-        self.decoder1 = UpBlock(decoder_channels[2], 64, decoder_channels[3])
+        c0, c1, c2, c3, c4 = RESNET_BASIC_STAGE_CHANNELS
+        self.decoder4 = UpBlock(c4, c3, decoder_channels[0])
+        self.decoder3 = UpBlock(decoder_channels[0], c2, decoder_channels[1])
+        self.decoder2 = UpBlock(decoder_channels[1], c1, decoder_channels[2])
+        self.decoder1 = UpBlock(decoder_channels[2], c0, decoder_channels[3])
         self.final_refine = DoubleConv(decoder_channels[3], decoder_channels[3])
-        self.output = nn.Conv2d(decoder_channels[3], 1, kernel_size=1)
+        self.output = nn.Conv2d(
+            decoder_channels[3], BINARY_OUTPUT_CHANNELS, kernel_size=1
+        )
 
     def forward(self, inputs: Tensor) -> Tensor:
         """Return binary building logits aligned to the input image grid.
@@ -126,16 +117,7 @@ class ResNetUNet(nn.Module):
         Raises:
             ValueError: If ``inputs`` is not a 4D tensor with 3 channels.
         """
-        if inputs.ndim != 4 or inputs.shape[1] != self.in_channels:
-            raise ValueError(
-                f"Expected (batch, {self.in_channels}, height, width) input; "
-                f"received {tuple(inputs.shape)}"
-            )
-        features = inputs
-        if self.normalize_imagenet:
-            mean = self._image_mean.to(device=inputs.device, dtype=inputs.dtype)
-            std = self._image_std.to(device=inputs.device, dtype=inputs.dtype)
-            features = (features - mean) / std
+        features = self._prepare_inputs(inputs)
 
         skip0 = self.stem(features)
         skip1 = self.encoder1(self.maxpool(skip0))

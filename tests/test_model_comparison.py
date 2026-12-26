@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 from pathlib import Path
 
@@ -22,9 +23,20 @@ from canopy.inference.adapters import export_inference_bundle, load_inference_ar
 from canopy.inference.predictor import predict_geotiff
 from canopy.models.registry import build_model, count_parameters
 from canopy.models.spec import (
+    ConvNeXtBackbone,
+    ConvNeXtUNetSpec,
+    EfficientNetBackbone,
+    EfficientNetUNetSpec,
     InputNormalization,
     ModelArchitecture,
     ModelSpec,
+    ResNetBackbone,
+    ResNetUNetSpec,
+    SegFormerBackbone,
+    SegFormerSpec,
+    SwinBackbone,
+    SwinUNetSpec,
+    UNetSpec,
     model_spec_from_config,
 )
 from canopy.training.config import (
@@ -171,61 +183,52 @@ def test_all_checked_in_experiment_configs_validate() -> None:
     ("spec", "min_params"),
     [
         (
-            ModelSpec(
-                architecture=ModelArchitecture.UNET,
-                base_channels=4,
-            ),
+            UNetSpec(base_channels=4),
             10_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.RESNET_UNET,
-                backbone="resnet18",
+            ResNetUNetSpec(
+                backbone=ResNetBackbone.RESNET18,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
             10_000_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.EFFICIENTNET_UNET,
-                backbone="efficientnet_b0",
+            EfficientNetUNetSpec(
+                backbone=EfficientNetBackbone.EFFICIENTNET_B0,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
             5_000_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.CONVNEXT_UNET,
-                backbone="convnext_tiny",
+            ConvNeXtUNetSpec(
+                backbone=ConvNeXtBackbone.CONVNEXT_TINY,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
             28_000_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.SWIN_UNET,
-                backbone="swin_v2_t",
+            SwinUNetSpec(
+                backbone=SwinBackbone.SWIN_V2_T,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
             28_000_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.SEGFORMER,
-                backbone="tiny",
+            SegFormerSpec(
+                backbone=SegFormerBackbone.TINY,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
             100_000,
         ),
         (
-            ModelSpec(
-                architecture=ModelArchitecture.SEGFORMER,
-                backbone="nvidia/mit-b0",
+            SegFormerSpec(
+                backbone=SegFormerBackbone.MIT_B0,
                 pretrained=False,
                 input_normalization=InputNormalization.IMAGENET,
             ),
@@ -236,7 +239,7 @@ def test_all_checked_in_experiment_configs_validate() -> None:
 def test_architectures_preserve_odd_spatial_dimensions(
     spec: ModelSpec, min_params: int
 ) -> None:
-    """All three model families preserve arbitrary odd dimensions (like 650x650)."""
+    """All six model families preserve arbitrary odd dimensions (like 650x650)."""
     model = build_model(spec, load_pretrained=False)
     model.eval()
     counts = count_parameters(model)
@@ -250,6 +253,8 @@ def test_architectures_preserve_odd_spatial_dimensions(
         logits = model(inputs)
     assert logits.shape == (1, 1, 65, 65)
     assert torch.isfinite(logits).all()
+    del model, inputs, logits
+    gc.collect()
 
 
 def test_model_spec_validation_rejects_invalid_combinations() -> None:
@@ -275,6 +280,14 @@ def test_model_spec_validation_rejects_invalid_combinations() -> None:
     with pytest.raises(ValueError, match="tiny"):
         model_spec_from_config(
             {"architecture": "segformer", "backbone": "tiny", "pretrained": True}
+        )
+    with pytest.raises(ValueError, match="base_channels"):
+        UNetSpec(base_channels=0)
+    with pytest.raises(ValueError, match="tiny"):
+        SegFormerSpec(
+            backbone=SegFormerBackbone.TINY,
+            pretrained=True,
+            input_normalization=InputNormalization.IMAGENET,
         )
 
 

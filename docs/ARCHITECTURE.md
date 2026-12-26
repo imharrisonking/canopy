@@ -64,8 +64,9 @@ canopy/
 │   │   ├── spacenet_splits.py         projected UTM spatial-block grouping and density-stratified train/val/test assignment
 │   │   └── spacenet_manifest.py       portable SHA-256 manifest schema, validation, and snapshot hashing
 │   ├── models/                        segmentation architectures and config-driven model registry
-│   │   ├── spec.py                    pure-Python enums (ModelArchitecture, InputNormalization, backbones) and ModelSpec validation
-│   │   ├── registry.py                PyTorch model factory (`build_model`, offline `load_pretrained=False`) and parameter counting
+│   │   ├── spec.py                    pure-Python OOP model spec hierarchy (UNetSpec, ResNetUNetSpec, ..., ModelSpec union)
+│   │   ├── base.py                    shared PyTorch SegmentationModel / PretrainedSegmentationModel base classes and constants
+│   │   ├── registry.py                exhaustive `match`-based PyTorch model factory (`build_model`) and parameter counting
 │   │   ├── unet.py                    four-level scratch U-Net plus shared `DoubleConv` / `UpBlock` decoder blocks
 │   │   ├── resnet_unet.py             torchvision ResNet-18/34 encoder + bilinear U-Net skip decoder (BSD-3-Clause)
 │   │   ├── efficientnet_unet.py       torchvision EfficientNet-B0 encoder + compact U-Net skip decoder (BSD-3-Clause)

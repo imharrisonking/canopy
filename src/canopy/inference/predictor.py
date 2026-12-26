@@ -266,11 +266,7 @@ class FootprintPredictor:
                 "cpu_count": os.cpu_count(),
             },
             "settings": {
-                "architecture": settings.architecture.value,
-                "base_channels": settings.base_channels,
-                "backbone": settings.backbone,
-                "input_normalization": settings.input_normalization.value,
-                "in_channels": settings.in_channels,
+                **settings.model.to_config_dict(),
                 "band_order": list(settings.band_order),
                 "image_scale": settings.image_scale,
                 "threshold": settings.threshold,

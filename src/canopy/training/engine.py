@@ -328,9 +328,7 @@ def train_model(
         device_type=device.type,
         tile_count=len(train_dataset) + len(validation_dataset),
         epochs=int(config["training"]["epochs"]),
-        base_channels=model_spec.base_channels,
-        model_architecture=model_spec.architecture.value,
-        model_backbone=model_spec.backbone,
+        model_spec=model_spec,
         allow_heavy_local=allow_heavy_local,
     )
 

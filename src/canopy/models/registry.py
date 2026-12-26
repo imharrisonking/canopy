@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import assert_never
 
 from torch import nn
 
 from canopy.models.spec import (
-    DEFAULT_CONVNEXT_BACKBONE,
-    DEFAULT_EFFICIENTNET_BACKBONE,
-    DEFAULT_RESNET_BACKBONE,
-    DEFAULT_SEGFORMER_BACKBONE,
-    DEFAULT_SWIN_BACKBONE,
+    ConvNeXtUNetSpec,
+    EfficientNetUNetSpec,
     InputNormalization,
-    ModelArchitecture,
     ModelSpec,
-    validate_model_spec,
+    ResNetUNetSpec,
+    SegFormerSpec,
+    SwinUNetSpec,
+    UNetSpec,
 )
 from canopy.models.unet import UNet
 
@@ -33,10 +33,10 @@ def build_model(
     *,
     load_pretrained: bool = False,
 ) -> nn.Module:
-    """Instantiate a segmentation model from ``spec``.
+    """Instantiate a segmentation model from a concrete ``ModelSpec``.
 
     Args:
-        spec: Validated model specification.
+        spec: Validated concrete model specification.
         load_pretrained: When ``True`` and ``spec.pretrained`` is enabled,
             initialize backbone weights from torchvision / Hugging Face Hub.
             Keep ``False`` when loading fine-tuned checkpoints or bundles so
@@ -46,62 +46,62 @@ def build_model(
         Instantiated PyTorch segmentation module returning ``(B, 1, H, W)``
         building logits.
     """
-    validate_model_spec(spec)
-    use_pretrained = bool(load_pretrained and spec.pretrained)
+    use_pretrained = load_pretrained and spec.pretrained
     normalize_imagenet = spec.input_normalization is InputNormalization.IMAGENET
 
-    if spec.architecture is ModelArchitecture.UNET:
-        assert spec.base_channels is not None
-        return UNet(
-            in_channels=spec.in_channels,
-            base_channels=spec.base_channels,
-        )
-    if spec.architecture is ModelArchitecture.RESNET_UNET:
-        from canopy.models.resnet_unet import ResNetUNet
+    match spec:
+        case UNetSpec():
+            return UNet(
+                in_channels=spec.in_channels,
+                base_channels=spec.base_channels,
+            )
+        case ResNetUNetSpec():
+            from canopy.models.resnet_unet import ResNetUNet
 
-        return ResNetUNet(
-            backbone=spec.backbone or DEFAULT_RESNET_BACKBONE,
-            pretrained=use_pretrained,
-            in_channels=spec.in_channels,
-            normalize_imagenet=normalize_imagenet,
-        )
-    if spec.architecture is ModelArchitecture.EFFICIENTNET_UNET:
-        from canopy.models.efficientnet_unet import EfficientNetUNet
+            return ResNetUNet(
+                backbone=spec.backbone,
+                pretrained=use_pretrained,
+                in_channels=spec.in_channels,
+                normalize_imagenet=normalize_imagenet,
+            )
+        case EfficientNetUNetSpec():
+            from canopy.models.efficientnet_unet import EfficientNetUNet
 
-        return EfficientNetUNet(
-            backbone=spec.backbone or DEFAULT_EFFICIENTNET_BACKBONE,
-            pretrained=use_pretrained,
-            in_channels=spec.in_channels,
-            normalize_imagenet=normalize_imagenet,
-        )
-    if spec.architecture is ModelArchitecture.CONVNEXT_UNET:
-        from canopy.models.convnext_unet import ConvNeXtUNet
+            return EfficientNetUNet(
+                backbone=spec.backbone,
+                pretrained=use_pretrained,
+                in_channels=spec.in_channels,
+                normalize_imagenet=normalize_imagenet,
+            )
+        case ConvNeXtUNetSpec():
+            from canopy.models.convnext_unet import ConvNeXtUNet
 
-        return ConvNeXtUNet(
-            backbone=spec.backbone or DEFAULT_CONVNEXT_BACKBONE,
-            pretrained=use_pretrained,
-            in_channels=spec.in_channels,
-            normalize_imagenet=normalize_imagenet,
-        )
-    if spec.architecture is ModelArchitecture.SWIN_UNET:
-        from canopy.models.swin_unet import SwinUNet
+            return ConvNeXtUNet(
+                backbone=spec.backbone,
+                pretrained=use_pretrained,
+                in_channels=spec.in_channels,
+                normalize_imagenet=normalize_imagenet,
+            )
+        case SwinUNetSpec():
+            from canopy.models.swin_unet import SwinUNet
 
-        return SwinUNet(
-            backbone=spec.backbone or DEFAULT_SWIN_BACKBONE,
-            pretrained=use_pretrained,
-            in_channels=spec.in_channels,
-            normalize_imagenet=normalize_imagenet,
-        )
-    if spec.architecture is ModelArchitecture.SEGFORMER:
-        from canopy.models.segformer import SegFormerSegmentation
+            return SwinUNet(
+                backbone=spec.backbone,
+                pretrained=use_pretrained,
+                in_channels=spec.in_channels,
+                normalize_imagenet=normalize_imagenet,
+            )
+        case SegFormerSpec():
+            from canopy.models.segformer import SegFormerSegmentation
 
-        return SegFormerSegmentation(
-            backbone=spec.backbone or DEFAULT_SEGFORMER_BACKBONE,
-            pretrained=use_pretrained,
-            in_channels=spec.in_channels,
-            normalize_imagenet=normalize_imagenet,
-        )
-    raise ValueError(f"Unsupported model architecture: {spec.architecture!r}")
+            return SegFormerSegmentation(
+                backbone=spec.backbone,
+                pretrained=use_pretrained,
+                in_channels=spec.in_channels,
+                normalize_imagenet=normalize_imagenet,
+            )
+        case _:
+            assert_never(spec)
 
 
 def count_parameters(model: nn.Module) -> ParameterCounts:

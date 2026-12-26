@@ -23,7 +23,7 @@ from torch import Tensor
 
 from canopy.evaluation.metrics import BinaryCounts
 from canopy.models.registry import build_model, count_parameters
-from canopy.models.spec import model_spec_from_config
+from canopy.models.spec import PretrainedBackboneSpec, model_spec_from_config
 from canopy.resources import (
     BYTES_PER_GIB,
     SMOKE_MAX_TRAINING_TILES,
@@ -775,9 +775,7 @@ def benchmark_training(
         device_type=device.type,
         tile_count=len(train_dataset),
         epochs=effective_epochs,
-        base_channels=model_spec.base_channels,
-        model_architecture=model_spec.architecture.value,
-        model_backbone=model_spec.backbone,
+        model_spec=model_spec,
         allow_heavy_local=allow_heavy_local,
     )
 
@@ -1059,7 +1057,11 @@ def benchmark_training(
         "settings": {
             "device": str(device),
             "model_architecture": model_spec.architecture.value,
-            "model_backbone": model_spec.backbone,
+            "model_backbone": (
+                model_spec.backbone.value
+                if isinstance(model_spec, PretrainedBackboneSpec)
+                else None
+            ),
             "parameter_count_total": param_counts.total,
             "parameter_count_trainable": param_counts.trainable,
             "batch_size": batch_size,
