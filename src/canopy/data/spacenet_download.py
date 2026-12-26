@@ -84,6 +84,12 @@ class _KeepAliveHTTPSPool:
     """
 
     def __init__(self, host: str, *, timeout: float) -> None:
+        """Initialize an empty keep-alive connection pool for ``host``.
+
+        Args:
+            host: Target HTTPS hostname.
+            timeout: Per-socket connection and read timeout in seconds.
+        """
         self._host = host
         self._timeout = timeout
         self._pool: queue.LifoQueue[http.client.HTTPSConnection] = queue.LifoQueue()

@@ -18,7 +18,6 @@ from canopy.inference.config import (
     BUNDLE_CONFIG_FILENAME,
     BUNDLE_WEIGHTS_FILENAME,
     DEFAULT_BAND_ORDER,
-    DEFAULT_IN_CHANNELS,
     DEFAULT_MIN_AREA_M2,
     DEFAULT_OVERLAP,
     DEFAULT_TILE_SIZE,
@@ -26,13 +25,13 @@ from canopy.inference.config import (
     ArtifactProvenance,
     InferenceError,
     InferenceSettings,
-    ModelArchitecture,
     inference_settings_to_bundle_dict,
     parse_bundle_config,
     sha256_file,
     validate_inference_settings,
 )
-from canopy.models.unet import UNet
+from canopy.models.registry import build_model
+from canopy.models.spec import model_spec_from_config
 from canopy.training.config import ExperimentConfig, validate_experiment_config
 from canopy.training.run_artifacts import write_json_atomically
 
@@ -139,12 +138,10 @@ def build_inference_model(settings: InferenceSettings) -> nn.Module:
         InferenceError: If the architecture is unsupported.
     """
     validate_inference_settings(settings)
-    if settings.architecture is ModelArchitecture.UNET:
-        return UNet(
-            in_channels=settings.in_channels,
-            base_channels=settings.base_channels,
-        )
-    raise InferenceError(f"Unsupported architecture: {settings.architecture.value!r}")
+    try:
+        return build_model(settings.model, load_pretrained=False)
+    except ValueError as exc:
+        raise InferenceError(str(exc)) from exc
 
 
 class BundleArtifactAdapter:
@@ -270,11 +267,9 @@ class TrainingRunArtifactAdapter:
         config = cast(ExperimentConfig, raw_config)
         validate_experiment_config(config)
 
-        architecture = ModelArchitecture(str(config["model"]["architecture"]))
+        model_spec = model_spec_from_config(config["model"], allow_pretrained=False)
         settings = InferenceSettings(
-            architecture=architecture,
-            base_channels=int(config["model"]["base_channels"]),
-            in_channels=DEFAULT_IN_CHANNELS,
+            model=model_spec,
             band_order=DEFAULT_BAND_ORDER,
             image_scale=float(config["dataset"]["image_scale"]),
             threshold=float(config["training"]["threshold"]),

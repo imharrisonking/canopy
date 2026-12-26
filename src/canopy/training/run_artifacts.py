@@ -31,6 +31,7 @@ class ResumeCheckpoint(TypedDict):
     torch_rng_state: torch.Tensor
     cuda_rng_states: NotRequired[list[torch.Tensor]]
     grad_scaler_state_dict: NotRequired[dict[str, object]]
+    scheduler_state_dict: NotRequired[dict[str, object]]
 
 
 def create_run_directory(
@@ -39,6 +40,8 @@ def create_run_directory(
     config_path: Path,
     dataset: SpaceNetDataset,
     device: torch.device,
+    *,
+    parameter_count: dict[str, int] | None = None,
 ) -> Path:
     """Create a uniquely named run folder and record its provenance.
 
@@ -98,6 +101,8 @@ def create_run_directory(
             "cuda_runtime": torch.version.cuda,
         },
     }
+    if parameter_count is not None:
+        run_metadata["parameter_count"] = parameter_count
     (run_dir / "run.json").write_text(
         json.dumps(run_metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
@@ -138,6 +143,7 @@ def save_resume_checkpoint(
     data_loader_generator: torch.Generator,
     *,
     grad_scaler: torch.amp.GradScaler | None = None,
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
 ) -> None:
     """Atomically save model, optimizer, progress, and random-generator state.
 
@@ -169,6 +175,8 @@ def save_resume_checkpoint(
         checkpoint["cuda_rng_states"] = torch.cuda.get_rng_state_all()
     if grad_scaler is not None and grad_scaler.is_enabled():
         checkpoint["grad_scaler_state_dict"] = grad_scaler.state_dict()
+    if scheduler is not None:
+        checkpoint["scheduler_state_dict"] = scheduler.state_dict()
     _atomic_torch_save(checkpoint, path)
 
 

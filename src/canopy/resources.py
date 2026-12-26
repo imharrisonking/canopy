@@ -10,6 +10,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from canopy.models.spec import ModelSpec
+
 BYTES_PER_GIB = 1024**3
 
 SMOKE_MAX_PREPARATION_TILES = 32
@@ -203,7 +205,7 @@ def check_local_training_resources(
     device_type: str,
     tile_count: int,
     epochs: int,
-    base_channels: int,
+    model_spec: ModelSpec,
     allow_heavy_local: bool = False,
     host: HostResources | None = None,
 ) -> None:
@@ -216,7 +218,7 @@ def check_local_training_resources(
         device_type: Resolved PyTorch device type (for example ``cpu`` or ``cuda``).
         tile_count: Combined training and validation tile count.
         epochs: Total configured training epochs.
-        base_channels: Base U-Net channel width from the experiment config.
+        model_spec: Validated concrete model architecture specification.
         allow_heavy_local: When ``True``, bypass the guard explicitly.
         host: Optional pre-inspected host resources (primarily for testing).
 
@@ -228,7 +230,7 @@ def check_local_training_resources(
     is_smoke = (
         tile_count <= SMOKE_MAX_TRAINING_TILES
         and epochs <= SMOKE_MAX_TRAINING_EPOCHS
-        and base_channels <= SMOKE_MAX_TRAINING_BASE_CHANNELS
+        and model_spec.is_smoke_scale(SMOKE_MAX_TRAINING_BASE_CHANNELS)
     )
     if is_smoke:
         return
@@ -253,13 +255,12 @@ def check_local_training_resources(
             _format_guard_error(
                 operation="local CPU training",
                 workload=(
-                    f"{tile_count} tiles, {epochs} epochs, "
-                    f"base_channels={base_channels}"
+                    f"{tile_count} tiles, {epochs} epochs, {model_spec.describe()}"
                 ),
                 reasons=reasons,
                 guidance=(
                     "Run full or pilot training on Modal (compute.backend = 'modal' "
-                    "or `modal run src/workflows/backends/modal.py`), "
+                    "or `modal run -m workflows.backends.modal`), "
                     f"or pass {OVERRIDE_FLAG} to override."
                 ),
             )
@@ -310,7 +311,7 @@ def check_local_evaluation_resources(
                 ],
                 guidance=(
                     "Run evaluation on Modal (compute.backend = 'modal' or "
-                    "`modal run src/workflows/backends/modal.py --action evaluate`), "
+                    "`modal run -m workflows.backends.modal --action evaluate`), "
                     f"or pass {OVERRIDE_FLAG} to override."
                 ),
             )

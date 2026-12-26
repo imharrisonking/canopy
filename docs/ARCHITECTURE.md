@@ -1,6 +1,6 @@
 # Canopy architecture
 
-Canopy is an installable Python project focused on satellite building-footprint segmentation and indicative solar PV screening. SpaceNet 2 preparation is implemented as `canopy prepare-spacenet2`, a PyTorch U-Net training/evaluation baseline is verified on both local CPU and a Modal A10 GPU (full `AOI_3_Paris` 1 km density-stratified split: validation IoU 0.5099, held-out test IoU 0.4744), a lightweight `canopy-workflow` CLI (`src/workflows/`) connects preparation, staging, training, and validation (including detached end-to-end Modal pipelines) while isolating raw downloads and held-out test evaluation as manual-only commands, and local tiled GeoTIFF inference (`canopy infer` / `canopy export-bundle`) predicts georeferenced masks and RFC 7946 footprint GeoJSONs offline on CPU or GPU. Model comparison, public model distribution, and solar PV remain future stages.
+Canopy is an installable Python project focused on satellite building-footprint segmentation and indicative solar PV screening. SpaceNet 2 preparation is implemented as `canopy prepare-spacenet2`, a multi-architecture PyTorch training/evaluation/comparison suite (`unet`, `efficientnet_unet`, `resnet_unet`, `convnext_unet`, `swin_unet`, and `segformer`) is verified on both local CPU and Modal A10 GPUs (controlled `AOI_3_Paris` 1 km split: Plain U-Net `0.4967` vs EfficientNet-B0 `0.6798`, SegFormer-B0 `0.6913`, ResNet-34 `0.6918`, Swin-V2-Tiny `0.7013`, and **ConvNeXt-Tiny `0.7180`** held-out test IoU), a lightweight `canopy-workflow` CLI (`src/workflows/`) connects preparation, staging, training, and validation (including detached end-to-end Modal pipelines) while isolating raw downloads and held-out test evaluation as manual-only commands, and local tiled GeoTIFF inference (`canopy infer` / `canopy export-bundle`) predicts georeferenced masks and RFC 7946 footprint GeoJSONs offline on CPU or GPU for all six architectures. Public model distribution (#13) and solar PV (#9) remain future stages.
 
 ## How the stages fit
 
@@ -42,39 +42,80 @@ For the first full run, prepare the SpaceNet snapshot locally, upload it to a de
 | [Training baseline](https://github.com/imharrisonking/canopy/issues/3) | **Implemented and verified on Modal A10:** `canopy train` reads a snapshot and versioned TOML config, requires an explicit device, records run provenance and history, selects best weights on validation, and saves a separate optimizer-bearing resume checkpoint. `src/workflows/backends/modal.py` ran the 30-epoch full `AOI_3_Paris` baseline (1 km density-stratified split, snapshot `a8145f16dfbe`), reaching validation IoU 0.5099 and held-out test IoU 0.4744. |
 | [Single-GPU profiling & optimisation](https://github.com/imharrisonking/canopy/issues/5) | **Implemented and verified on Modal A10:** `canopy benchmark` and `canopy-workflow benchmark` capture steady-state throughput, peak CUDA memory, synchronized phase breakdowns, and `torch.profiler` summaries. Profiling identified synchronous GeoTIFF loading (36.1%) and FP32 NCHW GPU compute/transposes (62.5%) as bottlenecks; combining DataLoader workers, BF16 AMP, and `channels_last` (`spacenet2-unet-opt-eager.toml`) achieved **2.84× steady-state throughput** (24.7 → 70.2 tiles/s), **35% lower peak VRAM**, and **9.2 min** 30-epoch wall-clock time (down from ~24 min) with validation quality parity (IoU 0.5336). See [Single-GPU benchmarking](BENCHMARKING.md). |
 | [Lightweight workflow CLI](https://github.com/imharrisonking/canopy/issues/36) (supersedes [#22](https://github.com/imharrisonking/canopy/issues/22)) | **Implemented:** `canopy-workflow` (`src/workflows/`) runs `prepare → stage → train → validation evaluation` via a composed `ExecutionBackend` Protocol (`LocalBackend` and `ModalBackend`, including `--detach` end-to-end Modal pipelines and `sync`), with raw downloads (`download`) and held-out test evaluation (`evaluate-test --run`) isolated as manual-only commands. See [Workflows](WORKFLOWS.md). |
-| [Evaluation and comparison](https://github.com/imharrisonking/canopy/issues/4) | **Implemented baseline evaluator:** `canopy evaluate` reads a saved checkpoint and manifest without retraining and writes nodata-aware micro metrics and a prediction gallery. Model-family comparisons, repeated benchmark runs, and the final Markdown comparison report remain planned. |
+| [Evaluation and comparison](https://github.com/imharrisonking/canopy/issues/4) | **Implemented and verified on Modal A10:** `canopy.models` supports six architectures (`unet`, `efficientnet_unet`, `resnet_unet`, `convnext_unet`, `swin_unet`, and `segformer`) through versioned experiment configs, with cosine LR warmup/decay, single-pass validation threshold tuning (`canopy evaluate --tune-threshold`), isolated GPU/CPU latency/memory benchmarking, and multi-model side-by-side comparison grids (`canopy compare`). On the frozen `paris-full-1km` test split (`a8145f16dfbe`), **ConvNeXt-Tiny U-Net (`0.7180` IoU, `thr=0.85`, BSD-3-Clause)** leads Swin-V2-Tiny (`0.7013`), ResNet-34 (`0.6918`), SegFormer-B0 (`0.6913`, NC ref), EfficientNet-B0 (`0.6798`), and scratch Plain U-Net (`0.4967`), and is recommended for permissive public distribution in #13. See [Model comparison](MODEL_COMPARISON.md). |
 | [Local inference](https://github.com/imharrisonking/canopy/issues/6) and [model distribution](https://github.com/imharrisonking/canopy/issues/13) | **Implemented local inference (`#6`):** `canopy infer` and `canopy.inference` load either a training run directory or a portable `safetensors` bundle (exported via `canopy export-bundle`), run raised-cosine blended tiled inference on CPU/GPU, and write `mask.tif`, RFC 7946 `footprints.geojson` (with metric `area_m2` and `mean_probability`), `quicklook-overlay.png`, and metadata. See [Local inference](INFERENCE.md). **Planned (`#13`):** publish one reviewed weights-only bundle and model card as a GitHub Release asset after model selection. |
 | [Solar PV screening](https://github.com/imharrisonking/canopy/issues/9) | Per-footprint and area-wide estimates with the assumptions used to calculate them. |
 
-## Proposed repository layout
+## Repository layout
 
-The package, tests, and docs already exist. This tree shows where planned workflow pieces should land; add modules and directories only when there is work for them to hold. A domain can start as a single module before it needs a subpackage.
+Core geospatial, model, training, evaluation, inference, and plotting logic stays provider-neutral inside `src/canopy/` (zero `workflows` or `modal` imports). Orchestration and cloud adapters live under `src/workflows/`. Modules and subpackages are added only when real functionality lands:
 
 ```text
 canopy/
-├── pyproject.toml, uv.lock
-├── src/canopy/
-│   ├── cli.py                 command entry point; delegates to package code
-│   ├── data/                  SpaceNet preparation, manifests and spatial splits
-│   ├── models/                reusable segmentation architectures
-│   ├── training/              training loop, profiling benchmarks, and resume orchestration
-│   │   ├── benchmark.py       single-device profiler and steady-state benchmark harness
-│   │   └── run_artifacts.py   portable provenance, history and checkpoint files
-│   ├── evaluation/            metrics and model comparisons
-│   ├── inference/             tiled GeoTIFF prediction and polygon output
-│   ├── visualisation/         split maps, overlays and prediction galleries
-│   └── solar/                 area-based PV screening
-├── src/workflows/      lightweight canopy-workflow CLI, runner, and Local/Modal backends
-├── configs/experiments/       versioned experiment configs
-├── tests/                     package checks and attributed real-data smoke fixture
-│   └── fixtures/spacenet2/    small CC BY-SA 4.0 sample with provenance/checksums
-├── notebooks/                 future SpaceNet and solar result inspection notebooks
-├── docs/                      project manual and, later, selected results write-ups
-├── .github/workflows/          release automation
-├── data/raw/                  ignored: downloaded/extracted raw SpaceNet 2 AOIs
-├── data/prepared/             ignored: prepared versioned snapshots (or manifest + previews)
-├── runs/                      ignored: configs as run, checkpoints, metrics and figures
-└── .worktrees/                ignored: linked checkouts in the primary repository
+├── pyproject.toml, uv.lock            package metadata, optional extras (inference/training/workflows/notebooks), locked deps
+├── src/canopy/                        provider-neutral core package (import canopy)
+│   ├── cli.py                         `canopy` CLI dispatcher (prepare-spacenet2, train, benchmark, evaluate, compare, infer, export-bundle)
+│   ├── resources.py                   preflight host RAM/CPU/disk guards for heavy local runs (--allow-heavy-local override)
+│   ├── data/                          SpaceNet 2 acquisition, rasterization, spatial splits, and manifests
+│   │   ├── spacenet2.py               end-to-end snapshot preparation orchestration (single- and multi-AOI)
+│   │   ├── spacenet_download.py       concurrent asyncio HTTPS SpaceNet 2 S3 downloader and smoke-fixture extractor
+│   │   ├── spacenet_tiles.py          AOI enums, source layout resolution, and image/GeoJSON tile pairing
+│   │   ├── spacenet_masks.py          CRS reprojection, exact-grid footprint rasterization, and nodata=255 masking
+│   │   ├── spacenet_splits.py         projected UTM spatial-block grouping and density-stratified train/val/test assignment
+│   │   └── spacenet_manifest.py       portable SHA-256 manifest schema, validation, and snapshot hashing
+│   ├── models/                        segmentation architectures and config-driven model registry
+│   │   ├── spec.py                    pure-Python OOP model spec hierarchy (UNetSpec, ResNetUNetSpec, ..., ModelSpec union)
+│   │   ├── base.py                    shared PyTorch SegmentationModel / PretrainedSegmentationModel base classes and constants
+│   │   ├── registry.py                exhaustive `match`-based PyTorch model factory (`build_model`) and parameter counting
+│   │   ├── unet.py                    four-level scratch U-Net plus shared `DoubleConv` / `UpBlock` decoder blocks
+│   │   ├── resnet_unet.py             torchvision ResNet-18/34 encoder + bilinear U-Net skip decoder (BSD-3-Clause)
+│   │   ├── efficientnet_unet.py       torchvision EfficientNet-B0 encoder + compact U-Net skip decoder (BSD-3-Clause)
+│   │   ├── convnext_unet.py           torchvision ConvNeXt-Tiny/Small encoder + progressive U-Net decoder (BSD-3-Clause)
+│   │   ├── swin_unet.py               torchvision Swin-V2-Tiny / Swin-Tiny hierarchical ViT + U-Net decoder (BSD-3-Clause)
+│   │   └── segformer.py               Hugging Face SegFormer (MiT-B0/B1/tiny) with offline config support
+│   ├── training/                      training engine, losses, profiling benchmarks, and portable run state
+│   │   ├── config.py                  versioned TOML experiment schema validation (models, precision, schedulers, splits)
+│   │   ├── data.py                    manifest-backed `SpaceNetDataset`, nodata validity masks, and joint geometric augmentation
+│   │   ├── losses.py                  nodata-masked weighted BCE loss over observed pixels
+│   │   ├── engine.py                  single-device training loop, BF16/FP16 AMP, channels_last, cosine LR schedule, and resume
+│   │   ├── run_artifacts.py           atomic provenance (`run.json`), `history.jsonl`, `best_model.pt`, and `latest_checkpoint.pt`
+│   │   ├── benchmark.py               4-stage steady-state throughput, phase-breakdown, and `torch.profiler` harness
+│   │   └── benchmark_policy.py        shared default warm-up, repeat, and profiler step constants
+│   ├── evaluation/                    nodata-aware metrics, validation threshold tuning, and multi-model comparisons
+│   │   ├── metrics.py                 micro-aggregated `BinaryCounts` (foreground IoU, Dice, precision, recall)
+│   │   ├── policy.py                  deterministic foreground/empty gallery reservoir-sampling constants
+│   │   ├── runner.py                  checkpoint evaluator and single-pass validation threshold sweeper
+│   │   └── compare.py                 controlled multi-model comparison, isolated GPU/CPU latency/VRAM benchmark, disagreement ranking
+│   ├── inference/                     offline tiled GeoTIFF prediction and vector footprint export
+│   │   ├── config.py                  versioned `inference-config.json` schema, validation, and SHA-256 checks
+│   │   ├── adapters.py                `InferenceArtifactAdapter` protocol (`BundleArtifactAdapter`, `TrainingRunArtifactAdapter`, export)
+│   │   ├── tiling.py                  sliding-window scheduling and 2D raised-cosine seam blending
+│   │   ├── vectorize.py               mask polygonization, local-UTM metric area calculation, and RFC 7946 EPSG:4326 GeoJSON
+│   │   └── predictor.py               `FootprintPredictor` public API and `predict_geotiff` orchestrator
+│   ├── visualisation/                 deterministic QA maps, training curves, prediction galleries, and comparison figures
+│   │   ├── data.py                    RGB percentile stretch, coordinate/satellite split maps, and label QA galleries
+│   │   ├── training.py                training loss/metric curves and 4-column JPEG prediction gallery pages
+│   │   ├── comparison.py              multi-model side-by-side error-overlay grids and quality/latency summary charts
+│   │   └── inference.py               side-by-side RGB + predicted footprint quick-look overlays
+│   └── solar/                         planned (#9): area-based rooftop solar PV screening
+├── src/workflows/                     lightweight `canopy-workflow` CLI and ExecutionBackend adapters
+│   ├── cli.py                         `canopy-workflow` subcommands (list, download, run, sync, evaluate-test, benchmark)
+│   ├── config.py                      experiment discovery and `[compute]` backend/device parsing
+│   ├── runner.py                      provider-neutral workflow orchestration enforcing the manual held-out test boundary
+│   └── backends/                      pluggable compute backends implementing `ExecutionBackend`
+│       ├── protocol.py                `ExecutionBackend` Protocol, enums, and typed result records
+│       ├── local.py                   `LocalBackend` delegating directly to `src/canopy/` on CPU/MPS/CUDA
+│       └── modal.py                   `ModalBackend` and Modal CPU/A10 GPU remote functions backed by persistent Volume v2
+├── configs/experiments/               versioned TOML experiment configs shared by local CLI, workflows, and Modal
+├── tests/                             fast offline unit, workflow, inference, and real-data smoke tests
+│   └── fixtures/spacenet2/            attributed CC BY-SA 4.0 4-tile Paris smoke fixture (`smoke-data.zip` + checksums)
+├── docs/                              project manual, recorded benchmarks, model comparisons, and tracked review figures
+├── tutorials/                         self-contained, website-ready narrative tutorials with web-sized figures
+├── notebooks/                         optional interactive inspection notebooks (reusable logic stays in `src/canopy/`)
+├── .github/workflows/                 CI checks (Ruff + pytest) and Release Please automation
+├── data/raw/, data/prepared/          ignored: downloaded raw SpaceNet 2 AOIs and prepared snapshots
+├── runs/                              ignored: local/synced training runs, benchmarks, comparisons, and inference outputs
+└── .worktrees/                        ignored: linked Git worktrees created from the primary checkout
 ```
 
 Keep the example configs in Git and the resolved configs with their run outputs. The [data ticket](https://github.com/imharrisonking/canopy/issues/2) defines the snapshot and manifest, and the [baseline ticket](https://github.com/imharrisonking/canopy/issues/3) defines the run recipe and outputs. Use the [contributor guide](../AGENTS.md) for worktree and branch conventions.

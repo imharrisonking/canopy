@@ -480,6 +480,9 @@ def evaluate_remote(
     split: str,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
+    *,
+    threshold: float | None = None,
+    tune_threshold: bool = False,
 ) -> str:
     """Run Canopy's evaluator and persist its report/gallery to the volume.
 
@@ -489,6 +492,9 @@ def evaluate_remote(
         split: ``validation`` or ``test``; test should follow model selection.
         gallery_count: Maximum validation/test examples to save in the gallery.
         gallery_seed: Seed used to sample foreground and empty examples.
+        threshold: Optional validation-selected threshold override in ``[0, 1]``.
+        tune_threshold: Validation-only flag that sweeps thresholds before
+            evaluating and persists ``threshold-sweep.json``.
 
     Returns:
         Metrics report path relative to the mounted Modal Volume.
@@ -502,14 +508,16 @@ def evaluate_remote(
     )
     logger.info(
         "Modal evaluation request received: manifest=%s run_path=%s split=%s "
-        "gallery_count=%d gallery_seed=%d",
+        "threshold=%s tune_threshold=%s gallery_count=%d gallery_seed=%d",
         manifest_relative_path,
         run_path_relative,
         split,
+        threshold,
+        tune_threshold,
         gallery_count,
         gallery_seed,
     )
-    from canopy.evaluation.runner import evaluate_checkpoint
+    from canopy.evaluation.runner import evaluate_checkpoint, tune_validation_threshold
     from canopy.training.engine import resolve_device
     from canopy.visualisation.training import render_prediction_gallery
 
@@ -534,11 +542,29 @@ def evaluate_remote(
                 f"was trained on dataset_snapshot_id={run_snapshot_id!r}"
             )
     output_dir = run_dir / "evaluation" / split
+    device = resolve_device(DeviceType.CUDA)
+    checkpoint_path = run_dir / "best_model.pt"
+    resolved_threshold = threshold
+    if tune_threshold:
+        if split != EvaluationSplit.VALIDATION:
+            raise ValueError("tune_threshold is only permitted on the validation split")
+        sweep = tune_validation_threshold(
+            manifest_path,
+            checkpoint_path,
+            device=device,
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "threshold-sweep.json").write_text(
+            json.dumps(sweep, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        resolved_threshold = float(sweep["best_threshold"])
+
     report, examples = evaluate_checkpoint(
         manifest_path,
-        run_dir / "best_model.pt",
-        device=resolve_device(DeviceType.CUDA),
+        checkpoint_path,
+        device=device,
         split=split,  # type: ignore[arg-type]
+        threshold=resolved_threshold,
         gallery_count=gallery_count,
         gallery_seed=gallery_seed,
     )
@@ -550,6 +576,88 @@ def evaluate_remote(
     render_prediction_gallery(examples, output_dir, split=split)
     VOLUME.commit()
     return _volume_relative_path(report_path, VOLUME_ROOT)
+
+
+@app.function(
+    image=IMAGE,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
+    timeout=BENCHMARK_TIMEOUT_SECONDS,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def compare_remote(
+    manifest_relative_path: str,
+    candidates_spec: list[dict[str, object]],
+    split: str,
+    comparison_id: str,
+    source_revision: str,
+    *,
+    gallery_count: int = DEFAULT_GALLERY_COUNT,
+    gallery_seed: int = DEFAULT_GALLERY_SEED,
+    disagreement_count: int = 4,
+    inference_precision: str = "fp32",
+    inference_warmup_tiles: int = 10,
+    inference_measure_tiles: int = 32,
+    inference_repeats: int = 3,
+) -> str:
+    """Compare multiple trained checkpoints on Modal GPU and persist grids/reports."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    from canopy.evaluation.compare import ComparisonCandidate, compare_checkpoints
+    from canopy.training.config import PrecisionMode
+    from canopy.training.engine import resolve_device
+
+    if split not in {EvaluationSplit.VALIDATION, EvaluationSplit.TEST}:
+        raise ValueError("split must be 'validation' or 'test'")
+    comparison_id = _validate_run_id(comparison_id)
+    manifest_path = _relative_volume_path(manifest_relative_path)
+    output_dir = VOLUME_ROOT / "comparisons" / comparison_id
+
+    candidates: list[ComparisonCandidate] = []
+    for item in candidates_spec:
+        label = str(item["label"])
+        rel_path = str(item["run_path"])
+        raw_threshold = item.get("threshold")
+        threshold_val = (
+            float(raw_threshold)
+            if isinstance(raw_threshold, (int, float))
+            and not isinstance(raw_threshold, bool)
+            else None
+        )
+        candidates.append(
+            ComparisonCandidate(
+                label=label,
+                checkpoint_path=_relative_volume_path(rel_path),
+                threshold=threshold_val,
+            )
+        )
+
+    os.environ["CANOPY_GIT_REVISION"] = source_revision
+    os.environ["CANOPY_CLOUD_PROVIDER"] = "modal"
+    os.environ["CANOPY_CLOUD_COMPUTE"] = (
+        f"gpu={MODAL_GPU}; cpu={MODAL_CPU_CORES} physical cores; "
+        f"memory={MODAL_MEMORY_MIB} MiB; region=Modal default"
+    )
+
+    report_path = compare_checkpoints(
+        manifest_path,
+        candidates,
+        device=resolve_device(DeviceType.CUDA),
+        split=split,  # type: ignore[arg-type]
+        output_dir=output_dir,
+        gallery_count=gallery_count,
+        gallery_seed=gallery_seed,
+        disagreement_count=disagreement_count,
+        inference_precision=PrecisionMode(inference_precision),
+        inference_warmup_tiles=inference_warmup_tiles,
+        inference_measure_tiles=inference_measure_tiles,
+        inference_repeats=inference_repeats,
+    )
+    VOLUME.commit()
+    return _volume_relative_path(report_path.parent, VOLUME_ROOT)
 
 
 @app.function(
@@ -728,6 +836,10 @@ def main(
     run_id: str = "",
     run_path: str = "",
     split: str = DEFAULT_MODAL_SPLIT,
+    threshold: float = -1.0,
+    tune_threshold: bool = False,
+    candidates: str = "",
+    inference_precision: str = "fp32",
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
     dataset_name: str = DEFAULT_MODAL_DATASET,
@@ -808,10 +920,54 @@ def main(
     elif action == ModalAction.EVALUATE:
         if not run_path:
             raise ValueError("--run-path is required for evaluation")
+        threshold_override = None if threshold < 0.0 else threshold
         report_path = evaluate_remote.remote(
-            manifest, run_path, split, gallery_count, gallery_seed
+            manifest,
+            run_path,
+            split,
+            gallery_count,
+            gallery_seed,
+            threshold=threshold_override,
+            tune_threshold=tune_threshold,
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
+    elif action == ModalAction.COMPARE:
+        if not candidates.strip():
+            raise ValueError(
+                "--candidates is required for compare "
+                "(semicolon-separated 'Label=runs/...[@threshold]')"
+            )
+        parsed_candidates: list[dict[str, object]] = []
+        for entry in candidates.split(";"):
+            entry = entry.strip()
+            if not entry:
+                continue
+            label, remainder = entry.split("=", 1)
+            candidate_threshold: float | None = None
+            rel_path = remainder
+            if "@" in remainder:
+                rel_path, raw_thr = remainder.rsplit("@", 1)
+                candidate_threshold = float(raw_thr)
+            parsed_candidates.append(
+                {
+                    "label": label.strip(),
+                    "run_path": rel_path.strip(),
+                    "threshold": candidate_threshold,
+                }
+            )
+        comparison_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        revision = _git_revision()
+        remote_compare_dir = compare_remote.remote(
+            manifest,
+            parsed_candidates,
+            split,
+            comparison_id,
+            revision,
+            gallery_count=gallery_count,
+            gallery_seed=gallery_seed,
+            inference_precision=inference_precision,
+        )
+        print(f"Comparison directory in Modal Volume: {remote_compare_dir}")
     elif action == ModalAction.BENCHMARK:
         invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
         revision = _git_revision()
@@ -858,7 +1014,7 @@ def main(
     else:
         raise ValueError(
             "action must be 'download-raw', 'prepare', 'train', 'evaluate', "
-            "'benchmark', or 'pipeline'"
+            "'benchmark', 'compare', or 'pipeline'"
         )
 
 
@@ -871,6 +1027,13 @@ class ModalBackend:
         runs_dir: Path = DEFAULT_RUNS_DIR,
         volume_name: str = VOLUME_NAME,
     ) -> None:
+        """Configure local artifact download root and target Modal Volume.
+
+        Args:
+            runs_dir: Local parent directory for synced Modal run outputs.
+            volume_name: Name of the persistent Modal Volume (v2) hosting raw
+                AOIs, prepared datasets, and remote run folders.
+        """
         self.runs_dir = runs_dir
         self.volume_name = volume_name
 
@@ -1048,6 +1211,9 @@ class ModalBackend:
         split: EvaluationSplit,
         gallery_count: int,
         gallery_seed: int,
+        *,
+        threshold: float | None = None,
+        tune_threshold: bool = False,
     ) -> str:
         """Invoke the remote Modal evaluation function inside an app session."""
         with modal.enable_output(), app.run():
@@ -1058,6 +1224,8 @@ class ModalBackend:
                     split,
                     gallery_count,
                     gallery_seed,
+                    threshold=threshold,
+                    tune_threshold=tune_threshold,
                 )
             )
 
@@ -1348,6 +1516,8 @@ class ModalBackend:
         training_result: TrainingResult,
         *,
         split: EvaluationSplit,
+        threshold: float | None = None,
+        tune_threshold: bool = False,
         gallery_count: int = DEFAULT_GALLERY_COUNT,
         gallery_seed: int = DEFAULT_GALLERY_SEED,
     ) -> EvaluationResult:
@@ -1357,6 +1527,8 @@ class ModalBackend:
             staged_dataset: Volume-staged dataset handle.
             training_result: Completed Modal training run.
             split: ``validation`` or ``test``.
+            threshold: Optional validation-selected threshold override.
+            tune_threshold: Validation-only threshold sweep before evaluating.
             gallery_count: Maximum tiles to include in the prediction gallery.
             gallery_seed: Seed for deterministic foreground/empty gallery sampling.
 
@@ -1370,6 +1542,8 @@ class ModalBackend:
             split,
             gallery_count,
             gallery_seed,
+            threshold=threshold,
+            tune_threshold=tune_threshold,
         )
         remote_eval_dir = str(PurePosixPath(remote_report_path).parent)
         local_eval_dir = training_result.local_run_dir / "evaluation" / split

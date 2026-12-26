@@ -32,11 +32,11 @@ from canopy.inference.config import (
     ArtifactProvenance,
     InferenceError,
     InferenceSettings,
-    ModelArchitecture,
     validate_inference_settings,
 )
 from canopy.inference.predictor import FootprintPredictor, predict_geotiff
 from canopy.inference.tiling import build_blend_weights, compute_window_starts
+from canopy.models.spec import UNetSpec
 from canopy.models.unet import UNet
 from canopy.training.run_artifacts import save_best_model
 
@@ -255,9 +255,7 @@ def test_tiled_inference_preserves_alignment_nodata_and_merges_seam_crossing_fea
     marker_path = tmp_path / "synthetic-bright-model"
     marker_path.mkdir()
     settings = InferenceSettings(
-        architecture=ModelArchitecture.UNET,
-        base_channels=4,
-        in_channels=3,
+        model=UNetSpec(base_channels=4),
         band_order=(1, 2, 3),
         image_scale=2047.0,
         threshold=0.5,
@@ -479,9 +477,7 @@ def test_strict_input_validation_and_missing_inference_extra(
 def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
     """Reject NaN/inf numeric settings and non-3-band channel contracts."""
     base = InferenceSettings(
-        architecture=ModelArchitecture.UNET,
-        base_channels=4,
-        in_channels=3,
+        model=UNetSpec(base_channels=4),
         band_order=(1, 2, 3),
         image_scale=2047.0,
         threshold=0.5,
@@ -492,9 +488,7 @@ def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
         with pytest.raises(InferenceError, match="image_scale"):
             validate_inference_settings(
                 InferenceSettings(
-                    architecture=base.architecture,
-                    base_channels=base.base_channels,
-                    in_channels=3,
+                    model=base.model,
                     band_order=(1, 2, 3),
                     image_scale=bad_scale,
                     threshold=0.5,
@@ -505,9 +499,7 @@ def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
         with pytest.raises(InferenceError, match="threshold"):
             validate_inference_settings(
                 InferenceSettings(
-                    architecture=base.architecture,
-                    base_channels=base.base_channels,
-                    in_channels=3,
+                    model=base.model,
                     band_order=(1, 2, 3),
                     image_scale=2047.0,
                     threshold=bad_threshold,
@@ -518,9 +510,7 @@ def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
         with pytest.raises(InferenceError, match="min_area_m2"):
             validate_inference_settings(
                 InferenceSettings(
-                    architecture=base.architecture,
-                    base_channels=base.base_channels,
-                    in_channels=3,
+                    model=base.model,
                     band_order=(1, 2, 3),
                     image_scale=2047.0,
                     threshold=0.5,
@@ -531,9 +521,7 @@ def test_inference_validation_rejects_non_finite_and_non_rgb_settings() -> None:
     with pytest.raises(InferenceError, match="3-band RGB"):
         validate_inference_settings(
             InferenceSettings(
-                architecture=base.architecture,
-                base_channels=base.base_channels,
-                in_channels=4,
+                model=UNetSpec(base_channels=4, in_channels=4),
                 band_order=(1, 2, 3, 4),
                 image_scale=2047.0,
                 threshold=0.5,
@@ -574,9 +562,7 @@ def test_web_mercator_area_uses_local_utm_and_rerun_clears_stale_probabilities(
     marker = tmp_path / "synthetic-bright-model"
     marker.mkdir()
     settings = InferenceSettings(
-        architecture=ModelArchitecture.UNET,
-        base_channels=4,
-        in_channels=3,
+        model=UNetSpec(base_channels=4),
         band_order=(1, 2, 3),
         image_scale=2047.0,
         threshold=0.5,
