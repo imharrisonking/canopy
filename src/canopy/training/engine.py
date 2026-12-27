@@ -31,13 +31,16 @@ from canopy.training.config import (
     DEFAULT_PREFETCH_FACTOR,
     DEFAULT_WARMUP_EPOCHS,
     ExperimentConfig,
+    LossSpec,
     LRSchedulerMode,
     PrecisionMode,
+    augmentation_config_from_dataset,
     load_experiment_config,
+    loss_spec_from_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, SplitName, build_data_loader
-from canopy.training.losses import masked_binary_cross_entropy_sum
+from canopy.training.losses import compute_segmentation_loss
 from canopy.training.run_artifacts import (
     append_epoch_record,
     create_run_directory,
@@ -449,6 +452,7 @@ def train_model(
         )
 
     _reset_peak_cuda_memory(device)
+    loss_spec = loss_spec_from_config(config["training"])
     history_path = run_dir / "history.jsonl"
     for epoch in range(start_epoch, total_epochs + 1):
         epoch_started = time.perf_counter()
@@ -459,7 +463,7 @@ def train_model(
             train_loader,
             optimizer,
             device,
-            positive_weight=float(config["training"]["positive_weight"]),
+            loss_spec=loss_spec,
             threshold=float(config["training"]["threshold"]),
             runtime_options=runtime_options,
             grad_scaler=grad_scaler,
@@ -473,7 +477,7 @@ def train_model(
             batch_size=int(config["dataset"]["batch_size"]),
             num_workers=int(config["dataset"]["num_workers"]),
             threshold=float(config["training"]["threshold"]),
-            positive_weight=float(config["training"]["positive_weight"]),
+            loss_spec=loss_spec,
         )
         val_iou = float(validation_metrics["iou"])
         val_loss = float(validation_metrics["loss"])
@@ -535,7 +539,11 @@ def train_model(
             val_iou,
         )
         _log_peak_cuda_memory(device)
-    render_training_curves(history_path, run_dir / "training-curves.png")
+    render_training_curves(
+        history_path,
+        run_dir / "training-curves.png",
+        loss_title=loss_spec.display_name,
+    )
     logger.info("Saved training curves: %s", run_dir / "training-curves.png")
     logger.info(
         "Training complete: run_dir=%s epochs=%d elapsed=%.1fs",
@@ -563,7 +571,7 @@ def _make_dataset(
         manifest_path,
         split,
         image_scale=float(config["dataset"]["image_scale"]),
-        augment=bool(config["dataset"].get("augment", False)),
+        augmentation=augmentation_config_from_dataset(config["dataset"]),
     )
 
 
@@ -575,7 +583,7 @@ def _train_epoch(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
     *,
-    positive_weight: float,
+    loss_spec: LossSpec,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -587,7 +595,7 @@ def _train_epoch(
         loader: Training samples and their valid-pixel masks.
         optimizer: Optimizer that updates model weights.
         device: Explicit compute device.
-        positive_weight: Weight applied to building pixels in BCE loss.
+        loss_spec: Configured nodata-aware training objective.
         threshold: Probability threshold used for epoch metrics.
         runtime_options: Resolved AMP, layout, and compile settings.
         grad_scaler: Active or disabled AMP gradient scaler.
@@ -615,15 +623,14 @@ def _train_epoch(
         optimizer.zero_grad(set_to_none=True)
         with autocast_context(device, runtime_options):
             logits = model(images)
-            loss_sum, valid_count = masked_binary_cross_entropy_sum(
+            loss, valid_count = compute_segmentation_loss(
                 logits,
                 targets,
                 valid,
-                positive_weight=positive_weight,
+                loss_spec=loss_spec,
             )
             if not valid_count:
                 continue
-            loss = loss_sum / valid_count
         if grad_scaler.is_enabled():
             grad_scaler.scale(loss).backward()
             grad_scaler.step(optimizer)

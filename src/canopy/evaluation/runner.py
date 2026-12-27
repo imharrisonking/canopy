@@ -27,11 +27,13 @@ from canopy.models.spec import model_spec_from_config
 from canopy.resources import check_local_evaluation_resources
 from canopy.training.config import (
     ExperimentConfig,
+    LossSpec,
+    loss_spec_from_config,
     validate_experiment_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
-from canopy.training.losses import masked_binary_cross_entropy_sum
+from canopy.training.losses import LossAccumulator
 
 DEFAULT_THRESHOLD_GRID: tuple[float, ...] = tuple(
     round(0.10 + 0.05 * index, 2) for index in range(17)
@@ -187,7 +189,7 @@ def evaluate_model(
     batch_size: int,
     num_workers: int,
     threshold: float,
-    positive_weight: float,
+    loss_spec: LossSpec,
     capture_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
 ) -> tuple[dict[str, float | int], list[PredictionExample]]:
@@ -200,7 +202,7 @@ def evaluate_model(
         batch_size: Number of images per evaluation batch.
         num_workers: Number of data-loader worker processes.
         threshold: Probability threshold used to classify foreground.
-        positive_weight: Positive-class weight used to report BCE loss.
+        loss_spec: Configured segmentation loss used to compute split loss.
         capture_count: Maximum number of examples to retain for a gallery.
         gallery_seed: Seed used to sample foreground and empty tiles reproducibly.
 
@@ -221,8 +223,7 @@ def evaluate_model(
         pin_memory=device.type == "cuda",
     )
     counts = BinaryCounts()
-    loss_total = 0.0
-    valid_total = 0
+    loss_accumulator = LossAccumulator(loss_spec)
     gallery = _GallerySampler(capture_count, gallery_seed)
     model.eval()
     with torch.inference_mode():
@@ -231,15 +232,7 @@ def evaluate_model(
             targets = targets.to(device, non_blocking=device.type == "cuda")
             valid = valid.to(device, non_blocking=device.type == "cuda")
             logits = model(images)
-            loss_sum, valid_count = masked_binary_cross_entropy_sum(
-                logits,
-                targets,
-                valid,
-                positive_weight=positive_weight,
-            )
-            if valid_count:
-                loss_total += float(loss_sum.item())
-                valid_total += valid_count
+            loss_accumulator.update(logits, targets, valid)
             counts.update(logits, targets, valid, threshold)
             for index, tile_id in enumerate(tile_ids):
                 gallery.add(
@@ -253,10 +246,10 @@ def evaluate_model(
                         .numpy(),
                     }
                 )
-    if valid_total == 0:
+    if loss_accumulator.valid_count == 0:
         raise ValueError(f"The {dataset.split!r} split contains no observed pixels")
     metrics: dict[str, float | int] = {
-        "loss": loss_total / valid_total,
+        "loss": loss_accumulator.mean_loss(),
         "sample_count": len(dataset),
         **counts.as_metrics(),
     }
@@ -357,7 +350,7 @@ def evaluate_checkpoint(
         batch_size=int(config["dataset"]["batch_size"]),
         num_workers=int(config["dataset"]["num_workers"]),
         threshold=resolved_threshold,
-        positive_weight=float(config["training"]["positive_weight"]),
+        loss_spec=loss_spec_from_config(config["training"]),
         capture_count=gallery_count,
         gallery_seed=gallery_seed,
     )
