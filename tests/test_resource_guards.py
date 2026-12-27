@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from canopy.cli import build_parser
+from canopy.models.spec import UNetSpec
 from canopy.resources import (
     BYTES_PER_GIB,
     OVERRIDE_FLAG,
@@ -134,21 +135,21 @@ def test_training_guard_allows_smoke_and_accelerators_on_constrained_host() -> N
         device_type="cpu",
         tile_count=3,
         epochs=1,
-        base_channels=4,
+        model_spec=UNetSpec(base_channels=4),
         host=CONSTRAINED_HOST,
     )
     check_local_training_resources(
         device_type="cuda",
         tile_count=1002,
         epochs=30,
-        base_channels=16,
+        model_spec=UNetSpec(base_channels=16),
         host=CONSTRAINED_HOST,
     )
     check_local_training_resources(
         device_type="mps",
         tile_count=1002,
         epochs=30,
-        base_channels=16,
+        model_spec=UNetSpec(base_channels=16),
         host=CONSTRAINED_HOST,
     )
 
@@ -171,7 +172,7 @@ def test_training_guard_blocks_non_smoke_cpu_on_constrained_host(
             device_type="cpu",
             tile_count=tile_count,
             epochs=epochs,
-            base_channels=base_channels,
+            model_spec=UNetSpec(base_channels=base_channels),
             host=CONSTRAINED_HOST,
         )
     message = str(exc_info.value)
@@ -183,7 +184,7 @@ def test_training_guard_blocks_non_smoke_cpu_on_constrained_host(
         device_type="cpu",
         tile_count=tile_count,
         epochs=epochs,
-        base_channels=base_channels,
+        model_spec=UNetSpec(base_channels=base_channels),
         allow_heavy_local=True,
         host=CONSTRAINED_HOST,
     )
@@ -191,7 +192,7 @@ def test_training_guard_blocks_non_smoke_cpu_on_constrained_host(
         device_type="cpu",
         tile_count=tile_count,
         epochs=epochs,
-        base_channels=base_channels,
+        model_spec=UNetSpec(base_channels=base_channels),
         host=WORKSTATION_HOST,
     )
 

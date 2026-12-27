@@ -322,6 +322,7 @@ def evaluate_test_workflow(
     prepared_dir: Path = Path(DEFAULT_PREPARED_DIR),
     runs_dir: Path = DEFAULT_RUNS_DIR,
     volume_name: str = DEFAULT_VOLUME_NAME,
+    threshold: float | None = None,
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
     allow_heavy_local: bool = DEFAULT_ALLOW_HEAVY_LOCAL,
@@ -366,6 +367,7 @@ def evaluate_test_workflow(
             staged,
             training_result,
             split=EvaluationSplit.TEST,
+            threshold=threshold,
             gallery_count=gallery_count,
             gallery_seed=gallery_seed,
         )
@@ -424,6 +426,7 @@ def evaluate_test_workflow(
         staged,
         training_result,
         split=EvaluationSplit.TEST,
+        threshold=threshold,
         gallery_count=gallery_count,
         gallery_seed=gallery_seed,
     )

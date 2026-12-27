@@ -6,8 +6,13 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional
 
+from canopy.models.base import BINARY_OUTPUT_CHANNELS, SegmentationModel
+from canopy.models.spec import RGB_IN_CHANNELS
 
-class _DoubleConv(nn.Module):
+UNET_ENCODER_LEVELS = 5
+
+
+class DoubleConv(nn.Module):
     """Apply two convolution, normalization, and activation stages."""
 
     def __init__(self, in_channels: int, out_channels: int) -> None:
@@ -39,7 +44,7 @@ class _DoubleConv(nn.Module):
         return self.layers(inputs)
 
 
-class _UpBlock(nn.Module):
+class UpBlock(nn.Module):
     """Upsample decoder features, join a skip connection, and refine them."""
 
     def __init__(self, in_channels: int, skip_channels: int, out_channels: int) -> None:
@@ -51,7 +56,7 @@ class _UpBlock(nn.Module):
             out_channels: Number of channels in the refined output.
         """
         super().__init__()
-        self.refine = _DoubleConv(in_channels + skip_channels, out_channels)
+        self.refine = DoubleConv(in_channels + skip_channels, out_channels)
 
     def forward(self, inputs: Tensor, skip: Tensor) -> Tensor:
         """Resize decoder features to the skip map and combine both maps.
@@ -69,7 +74,7 @@ class _UpBlock(nn.Module):
         return self.refine(torch.cat((skip, inputs), dim=1))
 
 
-class UNet(nn.Module):
+class UNet(SegmentationModel):
     """Four-level U-Net that predicts one building logit per image pixel.
 
     The architecture accepts arbitrary image height and width. Decoder feature
@@ -81,39 +86,43 @@ class UNet(nn.Module):
         base_channels: Feature width at the first encoder level.
     """
 
-    def __init__(self, in_channels: int = 3, base_channels: int = 16) -> None:
+    def __init__(
+        self,
+        *,
+        base_channels: int,
+        in_channels: int = RGB_IN_CHANNELS,
+    ) -> None:
         """Initialize the encoder, decoder, and one-channel output head.
 
         Args:
-            in_channels: Number of input image bands.
             base_channels: Number of features at the first encoder level.
+            in_channels: Number of input image bands.
 
         Raises:
             ValueError: If either channel count is less than one.
         """
-        super().__init__()
-        if in_channels < 1 or base_channels < 1:
-            raise ValueError("in_channels and base_channels must be positive")
-        self.in_channels = in_channels
+        super().__init__(in_channels=in_channels)
+        if base_channels < 1:
+            raise ValueError("base_channels must be positive")
         self.base_channels = base_channels
-        widths = [base_channels * 2**level for level in range(5)]
-        self.encoder1 = _DoubleConv(in_channels, widths[0])
-        self.encoder2 = _DoubleConv(widths[0], widths[1])
-        self.encoder3 = _DoubleConv(widths[1], widths[2])
-        self.encoder4 = _DoubleConv(widths[2], widths[3])
-        self.bottleneck = _DoubleConv(widths[3], widths[4])
+        widths = [base_channels * 2**level for level in range(UNET_ENCODER_LEVELS)]
+        self.encoder1 = DoubleConv(in_channels, widths[0])
+        self.encoder2 = DoubleConv(widths[0], widths[1])
+        self.encoder3 = DoubleConv(widths[1], widths[2])
+        self.encoder4 = DoubleConv(widths[2], widths[3])
+        self.bottleneck = DoubleConv(widths[3], widths[4])
         self.pool = nn.MaxPool2d(kernel_size=2)
-        self.decoder4 = _UpBlock(widths[4], widths[3], widths[3])
-        self.decoder3 = _UpBlock(widths[3], widths[2], widths[2])
-        self.decoder2 = _UpBlock(widths[2], widths[1], widths[1])
-        self.decoder1 = _UpBlock(widths[1], widths[0], widths[0])
-        self.output = nn.Conv2d(widths[0], 1, kernel_size=1)
+        self.decoder4 = UpBlock(widths[4], widths[3], widths[3])
+        self.decoder3 = UpBlock(widths[3], widths[2], widths[2])
+        self.decoder2 = UpBlock(widths[2], widths[1], widths[1])
+        self.decoder1 = UpBlock(widths[1], widths[0], widths[0])
+        self.output = nn.Conv2d(widths[0], BINARY_OUTPUT_CHANNELS, kernel_size=1)
 
     def forward(self, inputs: Tensor) -> Tensor:
         """Return binary building logits aligned to the input image grid.
 
         Args:
-            inputs: Batch of RGB images with shape ``(batch, 3, height, width)``.
+            inputs: Batch of RGB images with shape ``(batch, C, height, width)``.
 
         Returns:
             Logits with shape ``(batch, 1, height, width)``.
@@ -122,11 +131,7 @@ class UNet(nn.Module):
             ValueError: If the input is not a four-dimensional image batch or
                 has a different number of channels than configured.
         """
-        if inputs.ndim != 4 or inputs.shape[1] != self.in_channels:
-            raise ValueError(
-                f"Expected (batch, {self.in_channels}, height, width) input; "
-                f"received {tuple(inputs.shape)}"
-            )
+        self._validate_inputs(inputs)
         enc1 = self.encoder1(inputs)
         enc2 = self.encoder2(self.pool(enc1))
         enc3 = self.encoder3(self.pool(enc2))

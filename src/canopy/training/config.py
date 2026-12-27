@@ -13,12 +13,14 @@ from canopy.data.spacenet_tiles import (
     SpaceNetPreparationError,
     parse_spacenet_aoi,
 )
+from canopy.models.spec import model_spec_from_config
 
 DEFAULT_PERSISTENT_WORKERS = False
 DEFAULT_PREFETCH_FACTOR: int | None = None
 DEFAULT_COMPILE = False
 DEFAULT_COMPILE_MODE = "default"
 DEFAULT_CHANNELS_LAST = False
+DEFAULT_WARMUP_EPOCHS = 0
 VALID_COMPILE_MODES = frozenset({"default", "reduce-overhead", "max-autotune"})
 
 
@@ -30,7 +32,15 @@ class PrecisionMode(StrEnum):
     FP16 = "fp16"
 
 
+class LRSchedulerMode(StrEnum):
+    """Supported per-epoch learning-rate schedules."""
+
+    NONE = "none"
+    COSINE = "cosine"
+
+
 DEFAULT_PRECISION = PrecisionMode.FP32
+DEFAULT_LR_SCHEDULER = LRSchedulerMode.NONE
 
 
 class ExperimentSettings(TypedDict):
@@ -41,10 +51,13 @@ class ExperimentSettings(TypedDict):
 
 
 class ModelSettings(TypedDict):
-    """Model architecture and width."""
+    """Model architecture and optional backbone/normalization settings."""
 
     architecture: str
-    base_channels: int
+    base_channels: NotRequired[int]
+    backbone: NotRequired[str]
+    pretrained: NotRequired[bool]
+    input_normalization: NotRequired[str]
 
 
 class DatasetSettings(TypedDict):
@@ -76,6 +89,8 @@ class TrainingSettings(TypedDict):
     compile: NotRequired[bool]
     compile_mode: NotRequired[str]
     channels_last: NotRequired[bool]
+    lr_scheduler: NotRequired[str]
+    warmup_epochs: NotRequired[int]
 
 
 class ExperimentConfig(TypedDict):
@@ -133,9 +148,18 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
     model["architecture"] = _require_string(
         model.get("architecture"), "model.architecture"
     )
-    model["base_channels"] = _require_integer(
-        model.get("base_channels"), "model.base_channels"
-    )
+    if "base_channels" in model:
+        model["base_channels"] = _require_integer(
+            model["base_channels"], "model.base_channels"
+        )
+    if "backbone" in model:
+        model["backbone"] = _require_string(model["backbone"], "model.backbone")
+    if "pretrained" in model and not isinstance(model["pretrained"], bool):
+        raise TypeError("model.pretrained must be a boolean")
+    if "input_normalization" in model:
+        model["input_normalization"] = _require_string(
+            model["input_normalization"], "model.input_normalization"
+        )
     dataset["image_scale"] = _require_float(
         dataset.get("image_scale"), "dataset.image_scale"
     )
@@ -204,6 +228,14 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
         )
     if "channels_last" in training and not isinstance(training["channels_last"], bool):
         raise TypeError("training.channels_last must be a boolean")
+    if "lr_scheduler" in training:
+        training["lr_scheduler"] = _require_string(
+            training["lr_scheduler"], "training.lr_scheduler"
+        )
+    if "warmup_epochs" in training:
+        training["warmup_epochs"] = _require_integer(
+            training["warmup_epochs"], "training.warmup_epochs"
+        )
 
     config.update(
         experiment=experiment,
@@ -268,10 +300,7 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("experiment.name must be a non-empty string")
     if experiment["seed"] < 0:
         raise ValueError("experiment.seed must be non-negative")
-    if model["base_channels"] < 1:
-        raise ValueError("model.base_channels must be positive")
-    if model.get("architecture") != "unet":
-        raise ValueError("model.architecture must be 'unet'")
+    model_spec_from_config(model)
     if dataset["image_scale"] <= 0:
         raise ValueError("dataset.image_scale must be positive")
     if "block_size_m" in dataset and dataset["block_size_m"] <= 0:
@@ -332,6 +361,19 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
     ):
         valid_modes = ", ".join(sorted(VALID_COMPILE_MODES))
         raise ValueError(f"training.compile_mode must be one of: {valid_modes}")
+    if "lr_scheduler" in training:
+        try:
+            LRSchedulerMode(training["lr_scheduler"])
+        except ValueError as error:
+            valid = ", ".join(member.value for member in LRSchedulerMode)
+            raise ValueError(
+                f"training.lr_scheduler must be one of: {valid}"
+            ) from error
+    warmup_epochs = training.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS)
+    if warmup_epochs < 0:
+        raise ValueError("training.warmup_epochs must be non-negative")
+    if warmup_epochs >= training["epochs"]:
+        raise ValueError("training.warmup_epochs must be less than training.epochs")
 
 
 def validate_spatial_split_matches_manifest(

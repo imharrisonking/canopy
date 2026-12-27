@@ -8,11 +8,18 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from canopy.models.spec import (
+    RGB_IN_CHANNELS,
+    InputNormalization,
+    ModelArchitecture,
+    ModelSpec,
+    model_spec_from_config,
+)
+
 INFERENCE_CONFIG_SCHEMA_VERSION = 1
 BUNDLE_CONFIG_FILENAME = "inference-config.json"
 BUNDLE_WEIGHTS_FILENAME = "model.safetensors"
 
-DEFAULT_IN_CHANNELS = 3
 DEFAULT_BAND_ORDER: tuple[int, ...] = (1, 2, 3)
 DEFAULT_TILE_SIZE = 650
 DEFAULT_OVERLAP = 64
@@ -33,12 +40,6 @@ class ArtifactFormat(StrEnum):
     TRAINING_RUN = "training-run"
 
 
-class ModelArchitecture(StrEnum):
-    """Supported segmentation model architectures for inference."""
-
-    UNET = "unet"
-
-
 class InferenceError(ValueError):
     """Raised when an inference artifact, input raster, or option is invalid."""
 
@@ -48,9 +49,7 @@ class InferenceSettings:
     """Validated model, preprocessing, tiling, and post-processing parameters.
 
     Attributes:
-        architecture: Segmentation network architecture identifier.
-        base_channels: Width of the first U-Net encoder stage.
-        in_channels: Expected number of input image bands.
+        model: Concrete validated segmentation model specification.
         band_order: 1-based raster band indices to read in channel order.
         image_scale: Positive divisor normalizing raw digital numbers to floats.
         threshold: Probability threshold classifying building foreground.
@@ -59,15 +58,28 @@ class InferenceSettings:
         min_area_m2: Minimum polygon area in square metres retained in GeoJSON.
     """
 
-    architecture: ModelArchitecture
-    base_channels: int
-    in_channels: int
+    model: ModelSpec
     band_order: tuple[int, ...]
     image_scale: float
     threshold: float
     tile_size: int = DEFAULT_TILE_SIZE
     overlap: int = DEFAULT_OVERLAP
     min_area_m2: float = DEFAULT_MIN_AREA_M2
+
+    @property
+    def architecture(self) -> ModelArchitecture:
+        """Return the configured segmentation architecture."""
+        return self.model.architecture
+
+    @property
+    def in_channels(self) -> int:
+        """Return the expected number of input image bands."""
+        return self.model.in_channels
+
+    @property
+    def input_normalization(self) -> InputNormalization:
+        """Return the model-side RGB channel normalization policy."""
+        return self.model.input_normalization
 
 
 @dataclass(frozen=True)
@@ -126,11 +138,9 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
     Raises:
         InferenceError: If any field is out of range or inconsistent.
     """
-    if settings.base_channels < 1:
-        raise InferenceError("base_channels must be at least one")
-    if settings.in_channels != DEFAULT_IN_CHANNELS:
+    if settings.in_channels != RGB_IN_CHANNELS:
         raise InferenceError(
-            f"Inference currently requires {DEFAULT_IN_CHANNELS}-band RGB inputs; "
+            f"Inference currently requires {RGB_IN_CHANNELS}-band RGB inputs; "
             f"received in_channels={settings.in_channels}"
         )
     if len(settings.band_order) != settings.in_channels:
@@ -186,11 +196,7 @@ def inference_settings_to_bundle_dict(
         "weights_file": BUNDLE_WEIGHTS_FILENAME,
         "weights_format": "safetensors",
         "weights_sha256": provenance.weights_sha256,
-        "model": {
-            "architecture": settings.architecture.value,
-            "base_channels": settings.base_channels,
-            "in_channels": settings.in_channels,
-        },
+        "model": settings.model.to_config_dict(),
         "preprocessing": {
             "band_order": list(settings.band_order),
             "image_scale": settings.image_scale,
@@ -257,20 +263,11 @@ def parse_bundle_config(
     preprocessing = _require_table(raw, "preprocessing", source_path)
     inference = _require_table(raw, "inference", source_path)
 
-    architecture_raw = model_section.get("architecture")
-    if not isinstance(architecture_raw, str):
-        raise InferenceError(f"model.architecture must be a string: {source_path}")
     try:
-        architecture = ModelArchitecture(architecture_raw)
-    except ValueError as exc:
-        raise InferenceError(
-            f"Unsupported model.architecture {architecture_raw!r} in {source_path}"
-        ) from exc
+        model_spec = model_spec_from_config(model_section, allow_pretrained=False)
+    except (TypeError, ValueError) as exc:
+        raise InferenceError(f"{exc}: {source_path}") from exc
 
-    base_channels = _require_int(model_section, "base_channels", source_path)
-    in_channels = _require_int(
-        model_section, "in_channels", source_path, default=DEFAULT_IN_CHANNELS
-    )
     band_order = _require_int_tuple(
         preprocessing, "band_order", source_path, default=DEFAULT_BAND_ORDER
     )
@@ -285,9 +282,7 @@ def parse_bundle_config(
     )
 
     settings = InferenceSettings(
-        architecture=architecture,
-        base_channels=base_channels,
-        in_channels=in_channels,
+        model=model_spec,
         band_order=band_order,
         image_scale=image_scale,
         threshold=threshold,

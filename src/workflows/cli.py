@@ -205,6 +205,7 @@ def _handle_evaluate_test(args: argparse.Namespace) -> int:
         prepared_dir=Path(args.prepared_dir),
         runs_dir=Path(args.runs_dir),
         volume_name=args.volume_name,
+        threshold=args.threshold,
         gallery_count=args.gallery_count,
         gallery_seed=args.gallery_seed,
         allow_heavy_local=args.allow_heavy_local,
@@ -455,6 +456,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--manifest",
         default=None,
         help="Optional explicit manifest path (local path or Modal Volume path).",
+    )
+    eval_test_parser.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        help="Optional frozen validation-selected probability threshold override.",
     )
     eval_test_parser.add_argument(
         "--gallery-count",

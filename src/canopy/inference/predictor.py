@@ -92,6 +92,12 @@ class FootprintPredictor:
     """Reusable building-footprint predictor backed by a loaded model artifact."""
 
     def __init__(self, artifact: LoadedInferenceArtifact) -> None:
+        """Wrap an already-loaded model artifact for repeated GeoTIFF inference.
+
+        Args:
+            artifact: Normalized model, validated settings, provenance, and
+                compute device returned by an artifact adapter.
+        """
         self.artifact = artifact
 
     @classmethod
@@ -260,9 +266,7 @@ class FootprintPredictor:
                 "cpu_count": os.cpu_count(),
             },
             "settings": {
-                "architecture": settings.architecture.value,
-                "base_channels": settings.base_channels,
-                "in_channels": settings.in_channels,
+                **settings.model.to_config_dict(),
                 "band_order": list(settings.band_order),
                 "image_scale": settings.image_scale,
                 "threshold": settings.threshold,

@@ -60,7 +60,7 @@ The four tiles cover three 5 km spatial blocks (one train, one test, two validat
 
 ## Prepare a larger SpaceNet 2 snapshot
 
-SpaceNet 2's `PS-RGB/` imagery and `geojson_buildings/` labels for all four AOIs (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) are hosted publicly on `spacenet-dataset.s3.amazonaws.com` (CC BY-SA 4.0). Run the manual `canopy-workflow download <experiment>` command (or `modal run src/workflows/backends/modal.py --action download-raw --aois AOI_3_Paris`) to populate `data/raw/<AOI>/` locally or `/mnt/canopy/raw/<AOI>/` on the Modal Volume via concurrent `asyncio` HTTPS downloads — no AWS account or `awscli` required.
+SpaceNet 2's `PS-RGB/` imagery and `geojson_buildings/` labels for all four AOIs (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) are hosted publicly on `spacenet-dataset.s3.amazonaws.com` (CC BY-SA 4.0). Run the manual `canopy-workflow download <experiment>` command (or `modal run -m workflows.backends.modal --action download-raw --aois AOI_3_Paris`) to populate `data/raw/<AOI>/` locally or `/mnt/canopy/raw/<AOI>/` on the Modal Volume via concurrent `asyncio` HTTPS downloads — no AWS account or `awscli` required.
 
 Once raw AOIs exist under `data/raw/<AOI>/`, prepare a single- or multi-AOI snapshot into `data/prepared/<dataset.name>/`:
 
@@ -76,7 +76,7 @@ Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite
 
 ## Train and evaluate the SpaceNet 2 baseline
 
-See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, prediction previews, and how to interpret the baseline results.
+See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison across Plain U-Net (`0.4967` test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180`)**.
 
 Install the optional training dependency once:
 
@@ -107,7 +107,7 @@ uv run --extra training canopy evaluate \
   --split validation
 ```
 
-Evaluation writes micro-aggregated foreground IoU, precision, recall and Dice over all observed pixels in the split, plus a prediction gallery with tile IDs and error overlays (default: a deterministic seeded mix of up to 12 foreground tiles and 4 empty controls). Pass `--gallery-count` or `--gallery-seed` to adjust the gallery without changing full-split metrics. Use validation to select the model and threshold; evaluate `--split test` only once after selection is frozen.
+Evaluation writes micro-aggregated foreground IoU, precision, recall and Dice over all observed pixels in the split, plus a prediction gallery with tile IDs and error overlays (default: a deterministic seeded mix of up to 12 foreground tiles and 4 empty controls). Pass `--tune-threshold` on `--split validation` to sweep thresholds (`0.10`–`0.90`) in a single pass and write `threshold-sweep.json`, or `--threshold <value>` to evaluate at a frozen validation-selected threshold. Pass `--gallery-count` or `--gallery-seed` to adjust the gallery without changing full-split metrics. Use `canopy compare` (or `modal run -m workflows.backends.modal --action compare`) to evaluate multiple checkpoints on identical held-out tile IDs with comparable latency/memory benchmarks and side-by-side disagreement grids. Use validation to select the model and threshold; evaluate `--split test` only once after selection is frozen.
 
 Open `prediction-gallery-preview-01.jpg` first. Each 4800 × 4800 JPEG shows up to four tiles in four columns; the default 16-tile gallery has four pages. No combined prediction PNG is generated.
 
@@ -164,10 +164,10 @@ uv run --extra workflows modal setup
 
 ```sh
 uv run --extra workflows modal volume create canopy-spacenet --version=2
-uv run --extra workflows modal run src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action download-raw \
   --aois AOI_3_Paris
-uv run --extra workflows modal run src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action prepare \
   --dataset-name paris-full-1km \
   --aois AOI_3_Paris
@@ -178,8 +178,7 @@ uv run --extra workflows modal run src/workflows/backends/modal.py \
 Commit your changes first (the adapter requires a clean Git checkout so the exact revision is recorded). Launch training on a Modal A10 GPU—add `--detach` so the run continues even if your terminal disconnects:
 
 ```sh
-uv run --extra workflows modal run --detach \
-  src/workflows/backends/modal.py \
+uv run --extra workflows modal run --detach -m workflows.backends.modal \
   --action train \
   --manifest datasets/paris-full-1km/manifest.json \
   --config spacenet2-unet-baseline.toml \
@@ -201,8 +200,7 @@ List the saved run folder in the Volume and run **validation** evaluation first:
 ```sh
 uv run --extra workflows modal volume ls canopy-spacenet runs/modal-paris-full-1km-baseline
 
-uv run --extra workflows modal run \
-  src/workflows/backends/modal.py \
+uv run --extra workflows modal run -m workflows.backends.modal \
   --action evaluate \
   --manifest datasets/paris-full-1km/manifest.json \
   --run-path runs/modal-paris-full-1km-baseline/<RUN-FOLDER> \
@@ -221,7 +219,7 @@ uv run --extra workflows modal volume get canopy-spacenet \
 
 ## Local tiled GeoTIFF inference
 
-Install the lightweight optional `inference` extra (`torch` + `safetensors`, no Modal or workflow deps):
+Install the lightweight optional `inference` extra (`torch`, `torchvision`, `transformers`, and `safetensors`, no Modal or workflow deps):
 
 ```sh
 uv sync --locked --extra inference
