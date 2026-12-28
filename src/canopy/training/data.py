@@ -125,18 +125,19 @@ def apply_scale_augmentation(
     target_scaled = functional.interpolate(
         target.unsqueeze(0),
         size=(scaled_h, scaled_w),
-        mode="nearest",
+        mode="nearest-exact",
     ).squeeze(0)
     valid_nearest = functional.interpolate(
         valid_mask.unsqueeze(0),
         size=(scaled_h, scaled_w),
-        mode="nearest",
+        mode="nearest-exact",
     ).squeeze(0)
     valid_bilinear = functional.interpolate(
         valid_mask.unsqueeze(0),
         size=(scaled_h, scaled_w),
         mode="bilinear",
         align_corners=False,
+        antialias=True,
     ).squeeze(0)
     valid_scaled = (
         (valid_nearest >= 0.5) & (valid_bilinear >= _BILINEAR_VALID_THRESHOLD)

@@ -693,6 +693,48 @@ def test_scale_augmentation_preserves_alignment_and_masks_padding() -> None:
     if bool(fg_pixels.any().item()):
         assert float(zoom_img_a[0, fg_pixels].mean().item()) > 0.7
 
+    # Antialiased zoom-out (20 -> 17) must not leak darkened nodata into valid pixels
+    # and must keep nearest-exact target edges centered with bilinear imagery.
+    uniform_image = torch.ones((3, 20, 20), dtype=torch.float32)
+    edge_target = torch.zeros((1, 20, 20), dtype=torch.float32)
+    edge_target[:, :, 4:] = 1.0
+    partial_valid = torch.ones((1, 20, 20), dtype=torch.float32)
+    partial_valid[:, :, :2] = 0.0
+    uniform_image[:, :, :2] = 0.0
+    torch.manual_seed(0)
+    aa_img, _, aa_val = apply_scale_augmentation(
+        uniform_image,
+        edge_target,
+        partial_valid,
+        scale_min=0.85,
+        scale_max=0.85,
+        scale_prob=1.0,
+    )
+    valid_pixels = aa_val[0] >= 0.5
+    assert bool(valid_pixels.any().item())
+    # Every surviving valid pixel must remain undarkened (1.0, zero nodata bleed).
+    assert torch.allclose(
+        aa_img[:, valid_pixels], torch.ones_like(aa_img[:, valid_pixels]), atol=1e-4
+    )
+    # Check thin-edge alignment (20 -> 17) matches bilinear pixel centers:
+    # column 3 of the 17-px scaled image maps to center 3.62 -> source col 4 (target=1).
+    edge_img = torch.zeros((3, 20, 20), dtype=torch.float32)
+    edge_img[:, :, 4:] = 1.0
+    torch.manual_seed(0)
+    e_img, e_tgt, e_val = apply_scale_augmentation(
+        edge_img,
+        edge_target,
+        torch.ones((1, 20, 20), dtype=torch.float32),
+        scale_min=0.85,
+        scale_max=0.85,
+        scale_prob=1.0,
+    )
+    active_cols = torch.nonzero(e_val[0, 10] >= 0.5, as_tuple=False).flatten()
+    assert len(active_cols) == 17
+    col3 = int(active_cols[3].item())
+    assert e_img[0, 10, col3].item() > 0.5
+    assert e_tgt[0, 10, col3].item() == 1.0
+
 
 @pytest.mark.integration
 def test_augmentations_are_train_only_and_bce_dice_smoke_run_succeeds(
