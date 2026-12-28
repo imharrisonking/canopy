@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/imharrisonking/canopy/compare/v0.6.0...v0.7.0) (2026-12-28)
+
+
+### Features
+
+* **evaluation:** train and evaluate 4-AOI SpaceNet 2 ConvNeXt-Tiny model ([#47](https://github.com/imharrisonking/canopy/issues/47)) ([57db9cc](https://github.com/imharrisonking/canopy/commit/57db9cc1d4858f9106389771dc336081ee508bca))
+
 ## [0.6.0](https://github.com/imharrisonking/canopy/compare/v0.5.0...v0.6.0) (2026-12-28)
 
 
