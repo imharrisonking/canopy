@@ -1,0 +1,40 @@
+schema_version = 1
+
+[experiment]
+name = "spacenet2-convnext-tiny-unet-all4-bce-dice"
+seed = 42
+
+[model]
+architecture = "convnext_unet"
+backbone = "convnext_tiny"
+pretrained = true
+input_normalization = "imagenet"
+
+[dataset]
+name = "spacenet2-all4-1km"
+aois = ["AOI_2_Vegas", "AOI_3_Paris", "AOI_4_Shanghai", "AOI_5_Khartoum"]
+image_scale = 2047.0
+block_size_m = 1000.0
+batch_size = 4
+num_workers = 2
+persistent_workers = true
+prefetch_factor = 2
+augment = true
+
+[training]
+epochs = 30
+optimizer = "adamw"
+loss = "bce_dice"
+learning_rate = 0.0002
+weight_decay = 0.01
+lr_scheduler = "cosine"
+warmup_epochs = 2
+positive_weight = 1.0
+dice_weight = 0.5
+threshold = 0.5
+checkpoint_interval = 1
+precision = "bf16"
+channels_last = true
+
+[compute]
+backend = "modal"

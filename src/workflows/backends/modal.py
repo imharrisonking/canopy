@@ -75,11 +75,11 @@ DEFAULT_RUNS_DIR = Path("runs")
 VOLUME_NAME = "canopy-spacenet"
 VOLUME_ROOT = Path("/mnt/canopy")
 VOLUME = modal.Volume.from_name(VOLUME_NAME, version=2)
-DATA_DOWNLOAD_TIMEOUT_SECONDS = 30 * 60
-DATA_PREPARE_TIMEOUT_SECONDS = 30 * 60
-PILOT_TRAIN_TIMEOUT_SECONDS = 50 * 60
-PILOT_EVALUATION_TIMEOUT_SECONDS = 10 * 60
-BENCHMARK_TIMEOUT_SECONDS = 25 * 60
+DATA_DOWNLOAD_TIMEOUT_SECONDS = 60 * 60
+DATA_PREPARE_TIMEOUT_SECONDS = 60 * 60
+PILOT_TRAIN_TIMEOUT_SECONDS = 4 * 60 * 60
+PILOT_EVALUATION_TIMEOUT_SECONDS = 20 * 60
+BENCHMARK_TIMEOUT_SECONDS = 45 * 60
 PIPELINE_TIMEOUT_SECONDS = (
     DATA_PREPARE_TIMEOUT_SECONDS
     + PILOT_TRAIN_TIMEOUT_SECONDS
@@ -483,6 +483,7 @@ def evaluate_remote(
     *,
     threshold: float | None = None,
     tune_threshold: bool = False,
+    allow_cross_snapshot: bool = False,
 ) -> str:
     """Run Canopy's evaluator and persist its report/gallery to the volume.
 
@@ -536,10 +537,20 @@ def evaluate_remote(
             ]
         )
         if manifest_snapshot_id != run_snapshot_id:
-            raise ValueError(
-                f"Modal evaluation snapshot mismatch: manifest {manifest_relative_path!r} "
-                f"has snapshot_id={manifest_snapshot_id!r}, but run {run_path_relative!r} "
-                f"was trained on dataset_snapshot_id={run_snapshot_id!r}"
+            if not allow_cross_snapshot:
+                raise ValueError(
+                    f"Modal evaluation snapshot mismatch: manifest {manifest_relative_path!r} "
+                    f"has snapshot_id={manifest_snapshot_id!r}, but run {run_path_relative!r} "
+                    f"was trained on dataset_snapshot_id={run_snapshot_id!r} "
+                    "(pass --allow-cross-snapshot to explicitly permit cross-snapshot evaluation)"
+                )
+            logger.warning(
+                "Cross-snapshot Modal evaluation enabled: run %s (trained on %s) "
+                "evaluated on manifest %s (%s)",
+                run_path_relative,
+                run_snapshot_id[:12],
+                manifest_relative_path,
+                manifest_snapshot_id[:12],
             )
     output_dir = run_dir / "evaluation" / split
     device = resolve_device(DeviceType.CUDA)
@@ -600,6 +611,7 @@ def compare_remote(
     inference_warmup_tiles: int = 10,
     inference_measure_tiles: int = 32,
     inference_repeats: int = 3,
+    allow_cross_snapshot: bool = False,
 ) -> str:
     """Compare multiple trained checkpoints on Modal GPU and persist grids/reports."""
     logging.basicConfig(
@@ -655,6 +667,7 @@ def compare_remote(
         inference_warmup_tiles=inference_warmup_tiles,
         inference_measure_tiles=inference_measure_tiles,
         inference_repeats=inference_repeats,
+        allow_cross_snapshot=allow_cross_snapshot,
     )
     VOLUME.commit()
     return _volume_relative_path(report_path.parent, VOLUME_ROOT)
@@ -838,10 +851,12 @@ def main(
     split: str = DEFAULT_MODAL_SPLIT,
     threshold: float = -1.0,
     tune_threshold: bool = False,
+    allow_cross_snapshot: bool = False,
     candidates: str = "",
     inference_precision: str = "fp32",
     gallery_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
+    disagreement_count: int = 4,
     dataset_name: str = DEFAULT_MODAL_DATASET,
     aois: str = DEFAULT_MODAL_AOIS,
     raw_source: str = RawDataSource.SPACENET_S3.value,
@@ -929,6 +944,7 @@ def main(
             gallery_seed,
             threshold=threshold_override,
             tune_threshold=tune_threshold,
+            allow_cross_snapshot=allow_cross_snapshot,
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
     elif action == ModalAction.COMPARE:
@@ -965,7 +981,9 @@ def main(
             revision,
             gallery_count=gallery_count,
             gallery_seed=gallery_seed,
+            disagreement_count=disagreement_count,
             inference_precision=inference_precision,
+            allow_cross_snapshot=allow_cross_snapshot,
         )
         print(f"Comparison directory in Modal Volume: {remote_compare_dir}")
     elif action == ModalAction.BENCHMARK:

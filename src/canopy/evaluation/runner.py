@@ -90,6 +90,7 @@ class EvaluationReport(TypedDict):
     """Metrics and provenance for an evaluated checkpoint."""
 
     dataset_snapshot_id: str
+    training_snapshot_id: NotRequired[str]
     imagery_product: str
     split: Literal["validation", "test"]
     checkpoint: str
@@ -103,6 +104,7 @@ class EvaluationReport(TypedDict):
     empty_foreground_policy: str
     gallery: GallerySelectionReport
     metrics: dict[str, float | int]
+    metrics_by_aoi: NotRequired[dict[str, dict[str, float | int]]]
 
 
 class GallerySelectionReport(TypedDict):
@@ -181,6 +183,96 @@ class _GallerySampler:
         return [*foreground, *empty]
 
 
+def _evaluate_model_with_breakdown(
+    model: nn.Module,
+    dataset: SpaceNetDataset,
+    *,
+    device: torch.device,
+    batch_size: int,
+    num_workers: int,
+    threshold: float,
+    loss_spec: LossSpec,
+    capture_count: int = DEFAULT_GALLERY_COUNT,
+    gallery_seed: int = DEFAULT_GALLERY_SEED,
+) -> tuple[
+    dict[str, float | int],
+    dict[str, dict[str, float | int]],
+    list[PredictionExample],
+]:
+    """Evaluate a model returning overall micro metrics, per-AOI metrics, and gallery."""
+    if capture_count < 1:
+        raise ValueError("capture_count must be at least one")
+    loader = build_data_loader(
+        dataset,
+        batch_size=batch_size,
+        num_workers=num_workers,
+        shuffle=False,
+        pin_memory=device.type == "cuda",
+    )
+    counts = BinaryCounts()
+    loss_accumulator = LossAccumulator(loss_spec)
+    raw_aoi_map = getattr(dataset, "aoi_by_tile_id", None)
+    aoi_by_tile_id: dict[str, str] = (
+        dict(raw_aoi_map) if isinstance(raw_aoi_map, dict) else {}
+    )
+    aoi_counts: dict[str, BinaryCounts] = {}
+    aoi_losses: dict[str, LossAccumulator] = {}
+    aoi_sample_counts: dict[str, int] = {}
+    gallery = _GallerySampler(capture_count, gallery_seed)
+    model.eval()
+    with torch.inference_mode():
+        for images, targets, valid, tile_ids in loader:
+            images = images.to(device, non_blocking=device.type == "cuda")
+            targets = targets.to(device, non_blocking=device.type == "cuda")
+            valid = valid.to(device, non_blocking=device.type == "cuda")
+            logits = model(images)
+            loss_accumulator.update(logits, targets, valid)
+            counts.update(logits, targets, valid, threshold)
+            for index, tile_id in enumerate(tile_ids):
+                aoi = aoi_by_tile_id.get(tile_id)
+                if aoi is not None:
+                    if aoi not in aoi_counts:
+                        aoi_counts[aoi] = BinaryCounts()
+                        aoi_losses[aoi] = LossAccumulator(loss_spec)
+                        aoi_sample_counts[aoi] = 0
+                    tile_logits = logits[index : index + 1]
+                    tile_targets = targets[index : index + 1]
+                    tile_valid = valid[index : index + 1]
+                    aoi_counts[aoi].update(
+                        tile_logits, tile_targets, tile_valid, threshold
+                    )
+                    aoi_losses[aoi].update(tile_logits, tile_targets, tile_valid)
+                    aoi_sample_counts[aoi] += 1
+                gallery.add(
+                    {
+                        "tile_id": tile_id,
+                        "image": images[index].cpu().numpy(),
+                        "target": targets[index, 0].cpu().numpy(),
+                        "valid": valid[index, 0].cpu().numpy().astype(bool),
+                        "prediction": (torch.sigmoid(logits[index, 0]) >= threshold)
+                        .cpu()
+                        .numpy(),
+                    }
+                )
+    if loss_accumulator.valid_count == 0:
+        raise ValueError(f"The {dataset.split!r} split contains no observed pixels")
+    metrics: dict[str, float | int] = {
+        "loss": loss_accumulator.mean_loss(),
+        "sample_count": len(dataset),
+        **counts.as_metrics(),
+    }
+    metrics_by_aoi: dict[str, dict[str, float | int]] = {}
+    for aoi in sorted(aoi_counts):
+        aoi_entry: dict[str, float | int] = {
+            "sample_count": aoi_sample_counts[aoi],
+            **aoi_counts[aoi].as_metrics(),
+        }
+        if aoi_losses[aoi].valid_count > 0:
+            aoi_entry["loss"] = aoi_losses[aoi].mean_loss()
+        metrics_by_aoi[aoi] = aoi_entry
+    return metrics, metrics_by_aoi, gallery.examples()
+
+
 def evaluate_model(
     model: nn.Module,
     dataset: SpaceNetDataset,
@@ -213,47 +305,18 @@ def evaluate_model(
     Raises:
         ValueError: If the gallery count is less than one.
     """
-    if capture_count < 1:
-        raise ValueError("capture_count must be at least one")
-    loader = build_data_loader(
+    metrics, _, examples = _evaluate_model_with_breakdown(
+        model,
         dataset,
+        device=device,
         batch_size=batch_size,
         num_workers=num_workers,
-        shuffle=False,
-        pin_memory=device.type == "cuda",
+        threshold=threshold,
+        loss_spec=loss_spec,
+        capture_count=capture_count,
+        gallery_seed=gallery_seed,
     )
-    counts = BinaryCounts()
-    loss_accumulator = LossAccumulator(loss_spec)
-    gallery = _GallerySampler(capture_count, gallery_seed)
-    model.eval()
-    with torch.inference_mode():
-        for images, targets, valid, tile_ids in loader:
-            images = images.to(device, non_blocking=device.type == "cuda")
-            targets = targets.to(device, non_blocking=device.type == "cuda")
-            valid = valid.to(device, non_blocking=device.type == "cuda")
-            logits = model(images)
-            loss_accumulator.update(logits, targets, valid)
-            counts.update(logits, targets, valid, threshold)
-            for index, tile_id in enumerate(tile_ids):
-                gallery.add(
-                    {
-                        "tile_id": tile_id,
-                        "image": images[index].cpu().numpy(),
-                        "target": targets[index, 0].cpu().numpy(),
-                        "valid": valid[index, 0].cpu().numpy().astype(bool),
-                        "prediction": (torch.sigmoid(logits[index, 0]) >= threshold)
-                        .cpu()
-                        .numpy(),
-                    }
-                )
-    if loss_accumulator.valid_count == 0:
-        raise ValueError(f"The {dataset.split!r} split contains no observed pixels")
-    metrics: dict[str, float | int] = {
-        "loss": loss_accumulator.mean_loss(),
-        "sample_count": len(dataset),
-        **counts.as_metrics(),
-    }
-    return metrics, gallery.examples()
+    return metrics, examples
 
 
 def evaluate_checkpoint(
@@ -316,6 +379,12 @@ def evaluate_checkpoint(
         if best_metadata_path.is_file()
         else None
     )
+    run_metadata_path = run_dir / "run.json"
+    run_metadata = (
+        json.loads(run_metadata_path.read_text(encoding="utf-8"))
+        if run_metadata_path.is_file()
+        else None
+    )
     dataset = SpaceNetDataset(
         manifest_path,
         split,
@@ -343,7 +412,7 @@ def evaluate_checkpoint(
         if threshold is None
         else float(threshold)
     )
-    metrics, examples = evaluate_model(
+    metrics, metrics_by_aoi, examples = _evaluate_model_with_breakdown(
         model,
         dataset,
         device=device,
@@ -385,7 +454,10 @@ def evaluate_checkpoint(
             "empty_tile_count": len(examples) - foreground_count,
         },
         "metrics": metrics,
+        "metrics_by_aoi": metrics_by_aoi,
     }
+    if isinstance(run_metadata, dict) and run_metadata.get("dataset_snapshot_id"):
+        report["training_snapshot_id"] = str(run_metadata["dataset_snapshot_id"])
     logger.info(
         "Evaluation complete: split=%s threshold=%.2f samples=%d loss=%.5f "
         "iou=%.5f precision=%.5f recall=%.5f dice=%.5f",
@@ -398,6 +470,17 @@ def evaluate_checkpoint(
         float(metrics["recall"]),
         float(metrics["dice"]),
     )
+    if len(metrics_by_aoi) > 1:
+        for aoi, aoi_metrics in metrics_by_aoi.items():
+            logger.info(
+                "  AOI=%s samples=%d iou=%.5f dice=%.5f precision=%.5f recall=%.5f",
+                aoi,
+                int(aoi_metrics["sample_count"]),
+                float(aoi_metrics["iou"]),
+                float(aoi_metrics["dice"]),
+                float(aoi_metrics["precision"]),
+                float(aoi_metrics["recall"]),
+            )
     return report, examples
 
 
