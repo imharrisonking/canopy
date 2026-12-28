@@ -13,7 +13,7 @@ flowchart LR
     freeze --> test["Evaluate held-out test"]
 ```
 
-- **Training** updates model weights. Joint geometric augmentation applies only here.
+- **Training** updates model weights. Joint geometric flips/rotations, plus optional photometric jitter (on observed pixels only) and mild scale/crop augmentations, apply exclusively on the training split.
 - **Validation** measures progress and selects `best_model.pt` by highest foreground IoU; validation loss breaks ties. Tune settings and the foreground probability threshold using validation, not test.
 - **Test** is the final held-out comparison after selection. Do not adjust this baseline based on test errors and still describe its test result as untouched evidence. Later model comparisons should follow a predefined evaluation protocol rather than repeatedly tuning on test.
 
@@ -33,13 +33,14 @@ All foreground scores count **observed pixels**, not individual buildings. Nodat
 | Precision | `TP / (TP + FP)` | How much predicted building area is correct. Low precision means excess predicted area. |
 | Recall | `TP / (TP + FN)` | How much reference building area is recovered. Low recall means missed area. |
 | Dice / pixel F1 | `2 TP / (2 TP + FP + FN)` | Another overlap measure. It is related to IoU, not independent evidence: `Dice = 2 IoU / (1 + IoU)`. |
-| Weighted BCE loss | Mean positive-weighted binary cross entropy over observed pixels | Optimization objective based on probabilities, not just thresholded masks. Lower is better for identical settings/data; it is not an accuracy percentage. |
+| Weighted BCE loss | Mean positive-weighted binary cross entropy over observed pixels | Optimization objective (`loss = "weighted_bce_with_logits"`). Lower is better for identical settings/data; it is not an accuracy percentage. |
+| BCE + Dice loss | Convex `(1 - dice_weight) * BCE + dice_weight * SoftDice` over observed pixels | Default calibrated objective (`loss = "bce_dice"`, `positive_weight = 1.0`, `dice_weight = 0.5`, Laplace `smooth = 1.0`). Reduces threshold skew under class imbalance; validation and test accumulate BCE and soft Dice terms micro-style across the split so loss is batch-size invariant. |
 
 For example, `TP=60, FP=20, FN=40` gives IoU 0.50, precision 0.75, recall 0.60 and Dice 0.667. Predicting extra area increases false positives; predicting too little increases false negatives.
 
 The current implementation returns 1.0 when an individual metric's denominator is zero. Correctly predicted empty tiles add no foreground counts and do **not** raise micro IoU; false-positive predictions on empty tiles do hurt it. Pixel accuracy is deliberately not the headline score because background dominates many satellite tiles.
 
-The baseline uses positive weight 10 and threshold 0.5. Positive weighting penalizes missed foreground more strongly in the loss; the resulting model can favor recall at the cost of precision. A lower loss need not mean higher thresholded IoU. Neither pixel IoU nor Dice measures individual-building separation or polygon quality.
+The historical U-Net baseline uses `weighted_bce_with_logits` with positive weight 10 and threshold 0.5. Heavy positive weighting penalizes missed foreground more strongly in the loss, skewing predicted probabilities upward so optimal validation thresholds shift to `0.65`–`0.85`. Switching to `bce_dice` (`positive_weight = 1.0`, `dice_weight = 0.5`, see [issue #41 results](MODEL_COMPARISON.md#loss-and-augmentation-upgrade-issue-41)) removes that probability inflation—default threshold `0.50` achieves near-optimal IoU with balanced precision and recall. Raw loss values are only directly comparable between runs that use the same loss function; use IoU, Dice, precision, and recall to compare across objectives. Neither pixel IoU nor Dice measures individual-building separation or polygon quality.
 
 ## Recorded Paris baseline
 

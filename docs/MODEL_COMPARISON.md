@@ -9,7 +9,7 @@ This report compares six building-footprint segmentation architectures—spannin
 - **Swin-V2-Tiny U-Net (`0.7013` test IoU, BSD-3-Clause) proves Canopy does not need non-commercial transformer weights:** Swin-V2-Tiny beats SegFormer-B0 (`0.6913`, NVIDIA Non-Commercial) by `+1.0 pp` test IoU and achieves the lowest held-out BCE loss of all six models (`0.2706`), at the cost of slower shifted-window attention (`27.7 ms` A10 / `2.64 s` CPU forward, `29.0 min` training).
 - **Compact & efficiency frontier:** **EfficientNet-B0 U-Net (`0.6798` test IoU, BSD-3-Clause)** gives a lightweight permissive option (`8.47M` params, `32.5 MB` `safetensors`, lowest A10 inference VRAM of any model at `224.4 MiB`). **SegFormer-B0 (`0.6913` test IoU)** remains the Pareto-smallest/fastest pretrained research reference (`3.71M` params, `14.2 MB`, `8.14 ms` A10 / `1,064 ms` CPU), retained strictly as a non-commercial research benchmark.
 - **Validation threshold calibration matters under class-weighted BCE:** Because all runs use `positive_weight = 10.0`, default `0.50` probabilities over-predict foreground. Sweeping thresholds on validation alone (`0.10`–`0.90` in `0.05` steps) improved validation IoU for every model—by `+1.2 pp` for Plain U-Net (`0.50 → 0.65`), `+3.2 pp` for EfficientNet-B0 (`0.75`), `+3.4 pp` for ResNet-34 (`0.75`), `+5.5 pp` for ConvNeXt-Tiny (`0.85`), `+6.0 pp` for Swin-V2-Tiny (`0.85`), and `+7.8 pp` for SegFormer-B0 (`0.85`).
-- **Recommendation for [#13](https://github.com/imharrisonking/canopy/issues/13): distribute `ConvNeXt-Tiny U-Net` (`epoch 26`, `threshold = 0.85`)** as Canopy's primary MIT-compatible GitHub Release bundle (`121.9 MB` `safetensors`, BSD-3-Clause `torchvision` weights, highest accuracy across all six architectures, and fastest end-to-end single-tile CPU CLI wall time at `5.52 s`). If a smaller download is desired later, `EfficientNet-B0 U-Net` (`32.5 MB`, `0.6798` test IoU, BSD-3-Clause) is the natural lightweight companion.
+- **Recommendation for [#13](https://github.com/imharrisonking/canopy/issues/13): distribute `ConvNeXt-Tiny U-Net` trained with `bce_dice`** (see [Loss and augmentation upgrade (#41)](#loss-and-augmentation-upgrade-issue-41): **`0.7263` held-out test IoU** at validation-selected `thr = 0.35`, **`0.7260` at default `thr = 0.50`** with balanced `P = 0.8417 / R = 0.8408`, `121.9 MB` `safetensors`, BSD-3-Clause `torchvision` weights, and `5.52 s` single-tile CPU CLI wall time). If a smaller download is desired later, `EfficientNet-B0 U-Net` (`32.5 MB`, `0.6798` test IoU, BSD-3-Clause) is the natural lightweight companion.
 
 ## Controlled experimental protocol
 
@@ -140,9 +140,46 @@ Comparable GPU inference benchmarks ran on the same Modal NVIDIA A10 container i
 
 *Attribution:* Figures are rendered derivatives of SpaceNet 2 `AOI_3_Paris` imagery and building footprints, CC BY-SA 4.0 (Van Etten, Lindenbaum & Bacastow, 2018; see [fixture provenance](../tests/fixtures/spacenet2/paris-tiny/README.md)).
 
+## Loss and augmentation upgrade (issue #41)
+
+Following the six-architecture study above, [issue #41](https://github.com/imharrisonking/canopy/issues/41) tested whether replacing class-weighted BCE (`positive_weight = 10.0`) with a nodata-masked convex **BCE + soft Dice** loss (`(1 - dice_weight) * BCE + dice_weight * SoftDice`, `positive_weight = 1.0`, `dice_weight = 0.5`) and adding train-split-only **photometric** (brightness/contrast/gamma jitter on observed pixels) and **mild scale/crop** (`[0.85, 1.15]`) augmentations improves both calibration and accuracy on the exact same frozen `paris-full-1km` snapshot (`a8145f16dfbe`, `seed = 42`, 30 epochs, `ConvNeXt-Tiny U-Net`).
+
+### Controlled validation ablations (200 validation tiles)
+
+![ConvNeXt-Tiny U-Net BCE+Dice and photometric/scale augmentation validation curves and threshold sweeps](images/bce-dice-ablation-curves.png)
+
+*Figure 5: Left — epoch-by-epoch validation IoU at default threshold `0.50` across 30 epochs. Right — validation threshold sweep (`0.10`–`0.90`, step `0.05`). Convex `bce_dice` eliminates the `positive_weight = 10` probability skew, producing a flat validation plateau around `0.35`–`0.55` where default `0.50` sits within `0.06 pp` of the grid peak.*
+
+| Recipe (`ConvNeXt-Tiny U-Net`, `paris-full-1km`, 30 ep) | Config | Run ID | Best epoch | Val IoU @ `0.50` | Tuned thr | Val IoU @ tuned | Val Dice | Val P / R |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **#4 Baseline (`weighted_bce_with_logits`, `pos_weight=10`)** | [`spacenet2-convnext-tiny-unet.toml`](../configs/experiments/spacenet2-convnext-tiny-unet.toml) | `20261225T094548.986593Z-spacenet2-convnext-tiny-unet` | 26 | 0.6553 | 0.85 | 0.7103 | 0.8306 | 0.8170 / 0.8447 |
+| **`bce_dice` (`pos_weight=1.0`, `dice_weight=0.5`)** | [`spacenet2-convnext-tiny-unet-bce-dice.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-bce-dice.toml) | `20261227T213512.160449Z-spacenet2-convnext-tiny-unet-bce-dice` | **29** | **0.7179** (`+6.26 pp`) | **0.35** | **0.7185** (`+0.82 pp`) | **0.8362** | **0.8251 / 0.8476** |
+| **`bce_dice` + photometric & scale aug** | [`spacenet2-convnext-tiny-unet-bce-dice-aug.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-bce-dice-aug.toml) | `20261227T213525.151196Z-spacenet2-convnext-tiny-unet-bce-dice-aug` | 30 | 0.7148 (`+5.95 pp`) | 0.35 | 0.7151 (`+0.48 pp`) | 0.8339 | 0.8194 / 0.8489 |
+
+- **Validation winner:** **`bce_dice` (geometric flips/rotations only)** wins on validation (`0.7185` tuned @ `0.35`, `0.7179` @ default `0.50` with `P = 0.8339 / R = 0.8377`), beating #4's tuned baseline by `+0.82 pp` and eliminating the `-5.50 pp` default-threshold calibration gap.
+- **Photometric + scale augmentations on single-city Paris (honest reporting):** `bce_dice + aug` also beat #4 (`0.7151` vs `0.7103`, `+0.48 pp`) and reached its best epoch at epoch 30 (still improving), but trailed `bce_dice` alone by `-0.34 pp` on homogeneous single-sensor, single-city Paris tiles within a fixed 30-epoch budget. Those augmentations remain opt-in for multi-city / multi-sensor generalization in [issue #42](https://github.com/imharrisonking/canopy/issues/42), and `bce_dice + aug` was not evaluated on the held-out test split.
+
+### One-shot held-out test comparison (146 test tiles)
+
+With `ConvNeXt-Tiny U-Net (bce_dice, epoch 29)` frozen on validation, it was evaluated once on the identical 146 held-out Paris test tiles (`comparisons/issue41-paris-test-convnext-bce-dice`, commit `eaf728c`) alongside #4's `WBCE` baseline (including default `0.50` as a calibration check):
+
+| Model (`ConvNeXt-Tiny U-Net`, 31.94M params, 19.0 ms A10) | Best epoch | Threshold | Test IoU | Test Dice | Test Precision | Test Recall | TP / FP / FN (M px) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **#4 Baseline (`WBCE`, `pos_weight=10`)** | 26 | 0.85 (val-tuned) | 0.7180 | 0.8359 | 0.8311 | 0.8407 | 4.61 / 0.94 / 0.87 |
+| **#41 Winner (`BCE+Dice`, default `0.50`)** | 29 | 0.50 (default) | **0.7260** (`+0.79 pp`) | **0.8412** | **0.8417** | 0.8408 | 4.61 / **0.87** / 0.87 |
+| **#41 Winner (`BCE+Dice`, val-tuned `0.35`)** | 29 | 0.35 (val-tuned) | **0.7263** (`+0.82 pp`) | **0.8414** | 0.8332 | **0.8498** | **4.66** / 0.93 / **0.82** |
+
+![Held-out test disagreements comparing ConvNeXt-Tiny WBCE (#4) vs BCE+Dice (#41) on AOI_3_Paris_img204, img1449, img1629, and img263](images/bce-dice-test-disagreements.jpg)
+
+*Figure 6: Highest-disagreement held-out test tiles comparing #4's `WBCE @ 0.85` against #41's `BCE+Dice` (`@ 0.50` and `@ 0.35`). Error overlay: green = TP, red = FP, blue = FN.*
+
+- **Validation-to-test transfer:** The `+0.82 pp` validation gain transferred identically to held-out test (`0.7180 → 0.7263` IoU, `0.8359 → 0.8414` Dice) with zero extra parameters, VRAM (`379.8 MiB`), or latency (`19.0 ms/tile`).
+- **Calibration solved:** Default `threshold = 0.50` now delivers **`0.7260` test IoU** (`P = 0.8417`, `R = 0.8408`), cutting false positives by `7.5%` (`936k → 866k` px) relative to #4's tuned `0.85` operating point, while validation-tuned `0.35` recovers `+50k` additional building pixels (`FN: 873k → 823k` px).
+- **Visual improvements & limits:** On `AOI_3_Paris_img1449`, `BCE+Dice` recovers the entire shaded half of the curved apartment roof (`0.689 → 0.795` IoU); on border sliver `img204`, it improves from `0.052 → 0.555`; on empty tile `img263`, it cuts spurious false positives by 33–37% (`5,515 → 3,461–3,688` px). Scope limits remain single seed (`42`) and single city (`AOI_3_Paris`); multi-AOI training moves to [issue #42](https://github.com/imharrisonking/canopy/issues/42).
+
 ## Distribution recommendation (handoff to issue #13)
 
-**Recommended public bundle for [issue #13](https://github.com/imharrisonking/canopy/issues/13): `ConvNeXt-Tiny U-Net` (`spacenet2-convnext-tiny-unet`, epoch 26, `threshold = 0.85`).**
+**Recommended public bundle for [issue #13](https://github.com/imharrisonking/canopy/issues/13): `ConvNeXt-Tiny U-Net (BCE+Dice)` (`spacenet2-convnext-tiny-unet-bce-dice`, epoch 29, `0.7263` test IoU @ `0.35` / `0.7260` @ default `0.50`), superseding the earlier `WBCE` checkpoint (`0.7180` @ `0.85`).**
 
 | Model | Test IoU / Dice | `safetensors` | A10 GPU / CPU forward | Single-tile CPU CLI | Pretrained weight license | Role in Canopy |
 | --- | --- | ---: | ---: | ---: | --- | --- |
