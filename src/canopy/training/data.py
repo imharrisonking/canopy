@@ -1,4 +1,4 @@
-"""Manifest-backed SpaceNet samples and joint geometric augmentation."""
+"""Manifest-backed SpaceNet samples and train-only augmentations."""
 
 from __future__ import annotations
 
@@ -11,11 +11,16 @@ import numpy as np
 import rasterio
 import torch
 from torch import Tensor
+from torch.nn import functional
 from torch.utils.data import Dataset
 
 from canopy.data.spacenet_manifest import SplitName
+from canopy.training.config import AugmentationConfig
 
 type TileSample = tuple[Tensor, Tensor, Tensor, str]
+
+_SCALE_NOOP_EPSILON = 1e-4
+_BILINEAR_VALID_THRESHOLD = 1.0 - 1e-4
 
 
 @dataclass(frozen=True)
@@ -27,13 +32,237 @@ class _Sample:
     mask_path: Path
 
 
+def apply_geometric_augmentation(
+    image: Tensor,
+    target: Tensor,
+    valid: Tensor,
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Apply random joint flips and right-angle rotations without interpolation.
+
+    Args:
+        image: Three-channel float image tensor ``(C, H, W)``.
+        target: Binary target mask ``(1, H, W)``.
+        valid: Binary valid-pixel mask ``(1, H, W)``.
+
+    Returns:
+        Transformed ``(image, target, valid)`` sharing identical spatial alignment.
+    """
+    if torch.rand(()) < 0.5:
+        image, target, valid = (
+            torch.flip(value, (-1,)) for value in (image, target, valid)
+        )
+    if torch.rand(()) < 0.5:
+        image, target, valid = (
+            torch.flip(value, (-2,)) for value in (image, target, valid)
+        )
+    turns = (
+        int(torch.randint(0, 4, ()).item()) if image.shape[-2] == image.shape[-1] else 0
+    )
+    if turns:
+        image, target, valid = (
+            torch.rot90(value, turns, (-2, -1)) for value in (image, target, valid)
+        )
+    return image, target, valid
+
+
+def _axis_crop_or_pad(scaled_size: int, output_size: int) -> tuple[int, int, int]:
+    """Compute source offset, destination offset, and span along one axis."""
+    if scaled_size >= output_size:
+        src_start = int(torch.randint(0, scaled_size - output_size + 1, ()).item())
+        return src_start, 0, output_size
+    dst_start = int(torch.randint(0, output_size - scaled_size + 1, ()).item())
+    return 0, dst_start, scaled_size
+
+
+def apply_scale_augmentation(
+    image: Tensor,
+    target: Tensor,
+    valid: Tensor,
+    *,
+    scale_min: float,
+    scale_max: float,
+    scale_prob: float,
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Apply mild random zoom-in crop or zero-padded zoom-out preserving alignment.
+
+    Images use antialiased bilinear interpolation while targets and validity
+    masks use nearest-neighbor resizing. Any output pixel whose bilinear
+    footprint touched an unobserved pixel or falls in the zoom-out padding
+    margin is marked invalid (``valid = 0``) so nodata never leaks into loss.
+
+    Args:
+        image: Three-channel float image tensor ``(C, H, W)``.
+        target: Binary target mask ``(1, H, W)``.
+        valid: Binary valid-pixel mask ``(1, H, W)``.
+        scale_min: Minimum random scale factor (``> 0``).
+        scale_max: Maximum random scale factor (``>= scale_min``).
+        scale_prob: Probability of applying scaling to this sample.
+
+    Returns:
+        Rescaled and cropped/padded ``(image, target, valid)`` matching the
+        input spatial shape. Falls back to the original sample if a random crop
+        would contain zero observed pixels.
+    """
+    if scale_prob <= 0.0 or torch.rand(()).item() >= scale_prob:
+        return image, target, valid
+    scale = scale_min + (scale_max - scale_min) * float(torch.rand(()).item())
+    if abs(scale - 1.0) < _SCALE_NOOP_EPSILON:
+        return image, target, valid
+
+    channels, height, width = image.shape
+    scaled_h = max(1, round(height * scale))
+    scaled_w = max(1, round(width * scale))
+
+    valid_mask = (valid >= 0.5).to(dtype=image.dtype)
+    clean_image = image * valid_mask
+    image_scaled = functional.interpolate(
+        clean_image.unsqueeze(0),
+        size=(scaled_h, scaled_w),
+        mode="bilinear",
+        align_corners=False,
+        antialias=True,
+    ).squeeze(0)
+    target_scaled = functional.interpolate(
+        target.unsqueeze(0),
+        size=(scaled_h, scaled_w),
+        mode="nearest-exact",
+    ).squeeze(0)
+    valid_nearest = functional.interpolate(
+        valid_mask.unsqueeze(0),
+        size=(scaled_h, scaled_w),
+        mode="nearest-exact",
+    ).squeeze(0)
+    valid_bilinear = functional.interpolate(
+        valid_mask.unsqueeze(0),
+        size=(scaled_h, scaled_w),
+        mode="bilinear",
+        align_corners=False,
+        antialias=True,
+    ).squeeze(0)
+    valid_scaled = (
+        (valid_nearest >= 0.5) & (valid_bilinear >= _BILINEAR_VALID_THRESHOLD)
+    ).to(dtype=valid.dtype)
+    image_scaled = image_scaled * valid_scaled
+    target_scaled = target_scaled * valid_scaled
+
+    src_top, dst_top, copy_h = _axis_crop_or_pad(scaled_h, height)
+    src_left, dst_left, copy_w = _axis_crop_or_pad(scaled_w, width)
+
+    out_image = torch.zeros((channels, height, width), dtype=image.dtype)
+    out_target = torch.zeros((1, height, width), dtype=target.dtype)
+    out_valid = torch.zeros((1, height, width), dtype=valid.dtype)
+
+    out_image[:, dst_top : dst_top + copy_h, dst_left : dst_left + copy_w] = (
+        image_scaled[:, src_top : src_top + copy_h, src_left : src_left + copy_w]
+    )
+    out_target[:, dst_top : dst_top + copy_h, dst_left : dst_left + copy_w] = (
+        target_scaled[:, src_top : src_top + copy_h, src_left : src_left + copy_w]
+    )
+    out_valid[:, dst_top : dst_top + copy_h, dst_left : dst_left + copy_w] = (
+        valid_scaled[:, src_top : src_top + copy_h, src_left : src_left + copy_w]
+    )
+    if float(out_valid.sum().item()) <= 0.0:
+        return image, target, valid
+    return out_image, out_target, out_valid
+
+
+def apply_photometric_augmentation(
+    image: Tensor,
+    valid: Tensor,
+    *,
+    brightness_jitter: float,
+    contrast_jitter: float,
+    gamma_jitter: float,
+    photometric_prob: float,
+) -> Tensor:
+    """Apply gamma, contrast, and brightness jitter strictly to observed pixels.
+
+    Unobserved (nodata) pixels where ``valid < 0.5`` are never modified.
+
+    Args:
+        image: Three-channel float image tensor ``(C, H, W)``.
+        valid: Binary valid-pixel mask ``(1, H, W)``.
+        brightness_jitter: Maximum multiplicative gain deviation around ``1.0``.
+        contrast_jitter: Maximum contrast deviation around ``1.0``.
+        gamma_jitter: Maximum gamma exponent deviation around ``1.0``.
+        photometric_prob: Probability of applying photometric jitter.
+
+    Returns:
+        Photometrically jittered image tensor with nodata pixels untouched.
+    """
+    if photometric_prob <= 0.0 or torch.rand(()).item() >= photometric_prob:
+        return image
+    observed = valid[0] >= 0.5
+    if not bool(observed.any().item()):
+        return image
+
+    upper_bound = max(1.0, float(image[:, observed].max().item()))
+    augmented = image.clone()
+    pixels = augmented[:, observed]
+
+    if gamma_jitter > 0.0:
+        gamma = 1.0 + (2.0 * float(torch.rand(()).item()) - 1.0) * gamma_jitter
+        pixels = pixels.clamp(min=0.0).pow(gamma)
+    if contrast_jitter > 0.0:
+        contrast = 1.0 + (2.0 * float(torch.rand(()).item()) - 1.0) * contrast_jitter
+        channel_mean = pixels.mean(dim=1, keepdim=True)
+        pixels = (pixels - channel_mean) * contrast + channel_mean
+    if brightness_jitter > 0.0:
+        brightness = (
+            1.0 + (2.0 * float(torch.rand(()).item()) - 1.0) * brightness_jitter
+        )
+        pixels = pixels * brightness
+
+    augmented[:, observed] = pixels.clamp(min=0.0, max=upper_bound)
+    return augmented
+
+
+def apply_sample_augmentations(
+    image: Tensor,
+    target: Tensor,
+    valid: Tensor,
+    config: AugmentationConfig,
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Apply the configured geometric, scale, and photometric augmentations.
+
+    Args:
+        image: Three-channel float image tensor ``(C, H, W)``.
+        target: Binary target mask ``(1, H, W)``.
+        valid: Binary valid-pixel mask ``(1, H, W)``.
+        config: Validated augmentation settings.
+
+    Returns:
+        Augmented ``(image, target, valid)`` tuple.
+    """
+    if config.geometric:
+        image, target, valid = apply_geometric_augmentation(image, target, valid)
+    if config.scale:
+        image, target, valid = apply_scale_augmentation(
+            image,
+            target,
+            valid,
+            scale_min=config.scale_min,
+            scale_max=config.scale_max,
+            scale_prob=config.scale_prob,
+        )
+    if config.photometric:
+        image = apply_photometric_augmentation(
+            image,
+            valid,
+            brightness_jitter=config.brightness_jitter,
+            contrast_jitter=config.contrast_jitter,
+            gamma_jitter=config.gamma_jitter,
+            photometric_prob=config.photometric_prob,
+        )
+    return image, target, valid
+
+
 class SpaceNetDataset(Dataset[TileSample]):
     """Read aligned RGB images and binary masks from a prepared snapshot.
 
     Images are converted to float32 and divided by ``image_scale``. Labels
     remain binary; value 255 and the raster dataset mask are excluded from
-    loss and metrics. Augmentation uses flips and right-angle rotations only,
-    so image and target pixels move together without interpolation.
+    loss and metrics. Augmentations apply exclusively on the ``train`` split.
     """
 
     def __init__(
@@ -43,6 +272,7 @@ class SpaceNetDataset(Dataset[TileSample]):
         *,
         image_scale: float,
         augment: bool = False,
+        augmentation: AugmentationConfig | None = None,
     ) -> None:
         """Index all samples for one split and validate image/mask alignment.
 
@@ -50,8 +280,10 @@ class SpaceNetDataset(Dataset[TileSample]):
             manifest_path: Path to the prepared snapshot's ``manifest.json``.
             split: Dataset split to load.
             image_scale: Divisor that converts source digital numbers to floats.
-            augment: Whether to apply random joint flips and, for square tiles,
-                quarter turns.
+            augment: Shorthand for geometric flips and quarter turns when
+                ``augmentation`` is not explicitly provided.
+            augmentation: Full train-split augmentation policy (geometric,
+                photometric, and mild scale/crop). Ignored on validation/test.
 
         Raises:
             ValueError: If the manifest is malformed or selected pairs do not
@@ -82,7 +314,17 @@ class SpaceNetDataset(Dataset[TileSample]):
         }
         self.split = split
         self.image_scale = image_scale
-        self.augment = augment and split == "train"
+        requested_aug = (
+            augmentation
+            if augmentation is not None
+            else AugmentationConfig(geometric=augment)
+        )
+        self.augmentation = requested_aug if split == "train" else AugmentationConfig()
+        self.augment = (
+            self.augmentation.geometric
+            or self.augmentation.photometric
+            or self.augmentation.scale
+        )
         self.samples = [
             self._resolve_sample(entry)
             for entry in entries
@@ -174,24 +416,9 @@ class SpaceNetDataset(Dataset[TileSample]):
             None, ...
         ]
         if self.augment:
-            if torch.rand(()) < 0.5:
-                image, target, valid = (
-                    torch.flip(value, (-1,)) for value in (image, target, valid)
-                )
-            if torch.rand(()) < 0.5:
-                image, target, valid = (
-                    torch.flip(value, (-2,)) for value in (image, target, valid)
-                )
-            turns = (
-                int(torch.randint(0, 4, ()).item())
-                if image.shape[-2] == image.shape[-1]
-                else 0
+            image, target, valid = apply_sample_augmentations(
+                image, target, valid, self.augmentation
             )
-            if turns:
-                image, target, valid = (
-                    torch.rot90(value, turns, (-2, -1))
-                    for value in (image, target, valid)
-                )
         return image, target, valid, sample.tile_id
 
 

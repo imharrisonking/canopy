@@ -43,7 +43,10 @@ from canopy.training.benchmark_policy import (
 )
 from canopy.training.config import (
     ExperimentConfig,
+    LossSpec,
+    augmentation_config_from_dataset,
     load_experiment_config,
+    loss_spec_from_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
@@ -57,7 +60,7 @@ from canopy.training.engine import (
     resolve_device,
     resolve_runtime_options,
 )
-from canopy.training.losses import masked_binary_cross_entropy_sum
+from canopy.training.losses import compute_segmentation_loss
 from canopy.training.run_artifacts import _git_revision, write_json_atomically
 
 logger = logging.getLogger(__name__)
@@ -271,7 +274,7 @@ def _run_training_step(
     optimizer: torch.optim.Optimizer,
     device: torch.device,
     *,
-    positive_weight: float,
+    loss_spec: LossSpec,
     threshold: float,
     counts: BinaryCounts,
     runtime_options: TrainingRuntimeOptions,
@@ -284,7 +287,7 @@ def _run_training_step(
         batch: Collated images, targets, validity masks, and tile IDs.
         optimizer: Optimizer updating model parameters.
         device: Selected compute device.
-        positive_weight: Foreground loss weight.
+        loss_spec: Configured nodata-aware training objective.
         threshold: Foreground probability threshold.
         counts: Confusion-count accumulator updated each step.
         runtime_options: Resolved AMP, layout, and compile settings.
@@ -306,13 +309,13 @@ def _run_training_step(
     optimizer.zero_grad(set_to_none=True)
     with autocast_context(device, runtime_options):
         logits = model(images)
-        loss_sum, valid_count = masked_binary_cross_entropy_sum(
+        loss_tensor, valid_count = compute_segmentation_loss(
             logits,
             targets,
             valid,
-            positive_weight=positive_weight,
+            loss_spec=loss_spec,
         )
-        loss = loss_sum / valid_count if valid_count else None
+        loss = loss_tensor if valid_count else None
     if loss is not None:
         if grad_scaler.is_enabled():
             grad_scaler.scale(loss).backward()
@@ -333,7 +336,7 @@ def _measure_phase_breakdown(
     device: torch.device,
     *,
     steps: int,
-    positive_weight: float,
+    loss_spec: LossSpec,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -376,13 +379,13 @@ def _measure_phase_breakdown(
         optimizer.zero_grad(set_to_none=True)
         with autocast_context(device, runtime_options):
             logits = model(images)
-            loss_sum, valid_count = masked_binary_cross_entropy_sum(
+            loss_tensor, valid_count = compute_segmentation_loss(
                 logits,
                 targets,
                 valid,
-                positive_weight=positive_weight,
+                loss_spec=loss_spec,
             )
-            loss = loss_sum / valid_count if valid_count else None
+            loss = loss_tensor if valid_count else None
         _sync_device(device)
         t3 = time.perf_counter()
         forward_loss_s += t3 - t2
@@ -448,7 +451,7 @@ def _run_torch_profiler(
     device: torch.device,
     output_dir: Path,
     *,
-    positive_weight: float,
+    loss_spec: LossSpec,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -486,7 +489,7 @@ def _run_torch_profiler(
                 batch,
                 optimizer,
                 device,
-                positive_weight=positive_weight,
+                loss_spec=loss_spec,
                 threshold=threshold,
                 counts=counts,
                 runtime_options=runtime_options,
@@ -745,7 +748,7 @@ def benchmark_training(
         manifest_path,
         "train",
         image_scale=float(config["dataset"]["image_scale"]),
-        augment=bool(config["dataset"].get("augment", False)),
+        augmentation=augmentation_config_from_dataset(config["dataset"]),
     )
     dataset_init_seconds = time.perf_counter() - dataset_started
 
@@ -819,7 +822,7 @@ def benchmark_training(
     model_init_seconds = time.perf_counter() - model_started
     model, compile_call_seconds = prepare_model_for_training(raw_model, runtime_options)
 
-    positive_weight = float(config["training"]["positive_weight"])
+    loss_spec = loss_spec_from_config(config["training"])
     threshold = float(config["training"]["threshold"])
     model.train()
     batch_iter = _cycle_batches(train_loader)
@@ -836,7 +839,7 @@ def benchmark_training(
             batch,
             optimizer,
             device,
-            positive_weight=positive_weight,
+            loss_spec=loss_spec,
             threshold=threshold,
             counts=warmup_counts,
             runtime_options=runtime_options,
@@ -876,7 +879,7 @@ def benchmark_training(
                     batch,
                     optimizer,
                     device,
-                    positive_weight=positive_weight,
+                    loss_spec=loss_spec,
                     threshold=threshold,
                     counts=repeat_counts,
                     runtime_options=runtime_options,
@@ -893,7 +896,7 @@ def benchmark_training(
                     batch,
                     optimizer,
                     device,
-                    positive_weight=positive_weight,
+                    loss_spec=loss_spec,
                     threshold=threshold,
                     counts=repeat_counts,
                     runtime_options=runtime_options,
@@ -939,7 +942,7 @@ def benchmark_training(
         optimizer,
         device,
         steps=phase_steps,
-        positive_weight=positive_weight,
+        loss_spec=loss_spec,
         threshold=threshold,
         runtime_options=runtime_options,
         grad_scaler=grad_scaler,
@@ -968,7 +971,7 @@ def benchmark_training(
             optimizer,
             device,
             benchmark_dir,
-            positive_weight=positive_weight,
+            loss_spec=loss_spec,
             threshold=threshold,
             runtime_options=runtime_options,
             grad_scaler=grad_scaler,

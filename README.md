@@ -76,7 +76,7 @@ Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite
 
 ## Train and evaluate the SpaceNet 2 baseline
 
-See [Training and evaluation](docs/TRAINING.md) for metric definitions, example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison across Plain U-Net (`0.4967` test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180`)**.
+See [Training and evaluation](docs/TRAINING.md) for metric definitions, loss functions (`weighted_bce_with_logits` and `bce_dice`), example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison and #41 `bce_dice` upgrade across Plain U-Net (`0.4967` test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180` WBCE → `0.7263` BCE+Dice / `0.7260` at default `0.50`)**.
 
 Install the optional training dependency once:
 
@@ -84,7 +84,7 @@ Install the optional training dependency once:
 uv sync --extra training
 ```
 
-The checked-in [`configs/experiments/spacenet2-unet-baseline.toml`](configs/experiments/spacenet2-unet-baseline.toml) defines the four-level binary U-Net baseline (see [`configs/experiments/README.md`](configs/experiments/README.md) for creating new configs). It trains on full-resolution RGB tiles with joint flips and right-angle rotations, applies positive-weighted binary cross entropy only to observed pixels, and selects `best_model.pt` by validation IoU (validation loss breaks ties). Each run records the resolved config, Git revision, snapshot ID, split counts, image resolution, device, hardware, software environment and per-epoch history. `latest_checkpoint.pt` separately includes model, optimizer and resume state.
+The checked-in [`configs/experiments/spacenet2-unet-baseline.toml`](configs/experiments/spacenet2-unet-baseline.toml) defines the four-level binary U-Net baseline, while [`spacenet2-convnext-tiny-unet-bce-dice.toml`](configs/experiments/spacenet2-convnext-tiny-unet-bce-dice.toml) defines the current best single-city ConvNeXt-Tiny recipe (see [`configs/experiments/README.md`](configs/experiments/README.md) for creating new configs and enabling `bce_dice` or opt-in photometric/scale augmentations). Training runs on full-resolution RGB tiles, excludes nodata pixels (`255`) from loss and metrics, and selects `best_model.pt` by validation IoU (validation loss breaks ties). Each run records the resolved config, Git revision, snapshot ID, split counts, image resolution, device, hardware, software environment and per-epoch history. `latest_checkpoint.pt` separately includes model, optimizer, scheduler, and RNG resume state.
 
 ### Local CPU smoke check
 

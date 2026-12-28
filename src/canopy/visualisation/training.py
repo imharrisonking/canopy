@@ -17,12 +17,18 @@ if TYPE_CHECKING:
 GALLERY_PREVIEW_TILES_PER_PAGE = 4
 
 
-def render_training_curves(history_path: Path, output_path: Path) -> None:
+def render_training_curves(
+    history_path: Path,
+    output_path: Path,
+    *,
+    loss_title: str = "Training & validation loss",
+) -> None:
     """Plot train/validation loss and validation foreground metrics.
 
     Args:
         history_path: JSON Lines file with one training record per epoch.
         output_path: Destination PNG path; parent directories are created.
+        loss_title: Title for the loss subplot.
 
     Raises:
         ValueError: If the history contains no epoch records.
@@ -50,7 +56,7 @@ def render_training_curves(history_path: Path, output_path: Path) -> None:
         marker="o",
         label="validation",
     )
-    loss_axis.set_title("Pixel-weighted BCE loss")
+    loss_axis.set_title(loss_title)
     loss_axis.set_xlabel("Epoch")
     loss_axis.set_ylabel("Loss")
     loss_axis.legend()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
@@ -21,7 +22,26 @@ DEFAULT_COMPILE = False
 DEFAULT_COMPILE_MODE = "default"
 DEFAULT_CHANNELS_LAST = False
 DEFAULT_WARMUP_EPOCHS = 0
+DEFAULT_BCE_DICE_POSITIVE_WEIGHT = 1.0
+DEFAULT_DICE_WEIGHT = 0.5
+DEFAULT_DICE_SMOOTH = 1.0
+DEFAULT_PHOTOMETRIC_AUGMENT = False
+DEFAULT_PHOTOMETRIC_PROB = 0.8
+DEFAULT_BRIGHTNESS_JITTER = 0.15
+DEFAULT_CONTRAST_JITTER = 0.15
+DEFAULT_GAMMA_JITTER = 0.15
+DEFAULT_SCALE_AUGMENT = False
+DEFAULT_SCALE_PROB = 0.5
+DEFAULT_SCALE_MIN = 0.85
+DEFAULT_SCALE_MAX = 1.15
 VALID_COMPILE_MODES = frozenset({"default", "reduce-overhead", "max-autotune"})
+
+
+class LossMode(StrEnum):
+    """Supported nodata-aware segmentation training objectives."""
+
+    WEIGHTED_BCE_WITH_LOGITS = "weighted_bce_with_logits"
+    BCE_DICE = "bce_dice"
 
 
 class PrecisionMode(StrEnum):
@@ -43,6 +63,87 @@ DEFAULT_PRECISION = PrecisionMode.FP32
 DEFAULT_LR_SCHEDULER = LRSchedulerMode.NONE
 
 
+@dataclass(frozen=True)
+class WeightedBCELossSpec:
+    """Configuration for nodata-masked positive-weighted BCE loss.
+
+    Attributes:
+        positive_weight: Positive-class weight applied to building pixels.
+    """
+
+    positive_weight: float
+
+    @property
+    def mode(self) -> LossMode:
+        """Return the canonical loss mode enum value."""
+        return LossMode.WEIGHTED_BCE_WITH_LOGITS
+
+    @property
+    def display_name(self) -> str:
+        """Return a human-readable chart title for this loss."""
+        return "Pixel-weighted BCE loss"
+
+
+@dataclass(frozen=True)
+class BCEDiceLossSpec:
+    """Configuration for convex nodata-masked BCE + soft Dice loss.
+
+    Computes ``(1 - dice_weight) * bce + dice_weight * soft_dice_loss`` over
+    observed pixels only.
+
+    Attributes:
+        positive_weight: Positive-class weight applied to the BCE term.
+        dice_weight: Weight of the soft Dice term in ``(0, 1]``.
+        smooth: Positive Laplace smoothing constant for the soft Dice term.
+    """
+
+    positive_weight: float = DEFAULT_BCE_DICE_POSITIVE_WEIGHT
+    dice_weight: float = DEFAULT_DICE_WEIGHT
+    smooth: float = DEFAULT_DICE_SMOOTH
+
+    @property
+    def mode(self) -> LossMode:
+        """Return the canonical loss mode enum value."""
+        return LossMode.BCE_DICE
+
+    @property
+    def display_name(self) -> str:
+        """Return a human-readable chart title for this loss."""
+        return "BCE + Dice loss"
+
+
+type LossSpec = WeightedBCELossSpec | BCEDiceLossSpec
+
+
+@dataclass(frozen=True)
+class AugmentationConfig:
+    """Train-only geometric, photometric, and mild scale augmentation settings.
+
+    Attributes:
+        geometric: Apply joint horizontal/vertical flips and quarter turns.
+        photometric: Apply brightness/contrast/gamma jitter on observed pixels.
+        photometric_prob: Probability of applying photometric jitter per tile.
+        brightness_jitter: Maximum relative multiplicative brightness delta.
+        contrast_jitter: Maximum relative contrast scaling delta.
+        gamma_jitter: Maximum gamma exponent delta around ``1.0``.
+        scale: Apply mild random scale/crop or zero-padded zoom-out.
+        scale_prob: Probability of applying random scaling per tile.
+        scale_min: Minimum random scale factor (``> 0``).
+        scale_max: Maximum random scale factor (``>= scale_min``).
+    """
+
+    geometric: bool = False
+    photometric: bool = DEFAULT_PHOTOMETRIC_AUGMENT
+    photometric_prob: float = DEFAULT_PHOTOMETRIC_PROB
+    brightness_jitter: float = DEFAULT_BRIGHTNESS_JITTER
+    contrast_jitter: float = DEFAULT_CONTRAST_JITTER
+    gamma_jitter: float = DEFAULT_GAMMA_JITTER
+    scale: bool = DEFAULT_SCALE_AUGMENT
+    scale_prob: float = DEFAULT_SCALE_PROB
+    scale_min: float = DEFAULT_SCALE_MIN
+    scale_max: float = DEFAULT_SCALE_MAX
+
+
 class ExperimentSettings(TypedDict):
     """Run name and random seed."""
 
@@ -61,7 +162,7 @@ class ModelSettings(TypedDict):
 
 
 class DatasetSettings(TypedDict):
-    """Training data loading and optional spatial-split requirements."""
+    """Training data loading, augmentation, and spatial-split requirements."""
 
     image_scale: float
     batch_size: int
@@ -69,6 +170,15 @@ class DatasetSettings(TypedDict):
     persistent_workers: NotRequired[bool]
     prefetch_factor: NotRequired[int]
     augment: NotRequired[bool]
+    photometric_augment: NotRequired[bool]
+    photometric_prob: NotRequired[float]
+    brightness_jitter: NotRequired[float]
+    contrast_jitter: NotRequired[float]
+    gamma_jitter: NotRequired[float]
+    scale_augment: NotRequired[bool]
+    scale_prob: NotRequired[float]
+    scale_min: NotRequired[float]
+    scale_max: NotRequired[float]
     block_size_m: NotRequired[float]
     aois: NotRequired[list[str]]
     raw_source: NotRequired[str]
@@ -82,7 +192,8 @@ class TrainingSettings(TypedDict):
     loss: str
     learning_rate: float
     weight_decay: NotRequired[float]
-    positive_weight: float
+    positive_weight: NotRequired[float]
+    dice_weight: NotRequired[float]
     threshold: float
     checkpoint_interval: int
     precision: NotRequired[str]
@@ -179,6 +290,23 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
         )
     if "augment" in dataset and not isinstance(dataset["augment"], bool):
         raise TypeError("dataset.augment must be a boolean")
+    if "photometric_augment" in dataset and not isinstance(
+        dataset["photometric_augment"], bool
+    ):
+        raise TypeError("dataset.photometric_augment must be a boolean")
+    for field in (
+        "photometric_prob",
+        "brightness_jitter",
+        "contrast_jitter",
+        "gamma_jitter",
+    ):
+        if field in dataset:
+            dataset[field] = _require_float(dataset[field], f"dataset.{field}")
+    if "scale_augment" in dataset and not isinstance(dataset["scale_augment"], bool):
+        raise TypeError("dataset.scale_augment must be a boolean")
+    for field in ("scale_prob", "scale_min", "scale_max"):
+        if field in dataset:
+            dataset[field] = _require_float(dataset[field], f"dataset.{field}")
     if "block_size_m" in dataset:
         dataset["block_size_m"] = _require_float(
             dataset["block_size_m"], "dataset.block_size_m"
@@ -207,9 +335,14 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
         training["weight_decay"] = _require_float(
             training["weight_decay"], "training.weight_decay"
         )
-    training["positive_weight"] = _require_float(
-        training.get("positive_weight"), "training.positive_weight"
-    )
+    if "positive_weight" in training:
+        training["positive_weight"] = _require_float(
+            training["positive_weight"], "training.positive_weight"
+        )
+    if "dice_weight" in training:
+        training["dice_weight"] = _require_float(
+            training["dice_weight"], "training.dice_weight"
+        )
     training["threshold"] = _require_float(
         training.get("threshold"), "training.threshold"
     )
@@ -337,12 +470,10 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("training.epochs must be positive")
     if training.get("optimizer") != "adamw":
         raise ValueError("training.optimizer must be 'adamw'")
-    if training.get("loss") != "weighted_bce_with_logits":
-        raise ValueError("training.loss must be 'weighted_bce_with_logits'")
+    loss_spec_from_config(training)
+    augmentation_config_from_dataset(dataset)
     if training["learning_rate"] <= 0:
         raise ValueError("training.learning_rate must be positive")
-    if training["positive_weight"] <= 0:
-        raise ValueError("training.positive_weight must be positive")
     if training.get("weight_decay", 0.0) < 0:
         raise ValueError("training.weight_decay must be non-negative")
     if training["checkpoint_interval"] < 1:
@@ -374,6 +505,115 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("training.warmup_epochs must be non-negative")
     if warmup_epochs >= training["epochs"]:
         raise ValueError("training.warmup_epochs must be less than training.epochs")
+
+
+def loss_spec_from_config(training: TrainingSettings) -> LossSpec:
+    """Parse and validate the configured segmentation training loss.
+
+    Args:
+        training: Training section of an experiment configuration.
+
+    Returns:
+        Concrete loss specification for training, validation, and evaluation.
+
+    Raises:
+        ValueError: If the loss name or its parameters are invalid.
+    """
+    raw_loss = training.get("loss")
+    try:
+        loss_mode = LossMode(str(raw_loss))
+    except ValueError as error:
+        valid = ", ".join(member.value for member in LossMode)
+        raise ValueError(f"training.loss must be one of: {valid}") from error
+
+    match loss_mode:
+        case LossMode.WEIGHTED_BCE_WITH_LOGITS:
+            if "positive_weight" not in training:
+                raise ValueError(
+                    "training.positive_weight is required when "
+                    "training.loss='weighted_bce_with_logits'"
+                )
+            if "dice_weight" in training:
+                raise ValueError(
+                    "training.dice_weight is only valid when training.loss='bce_dice'"
+                )
+            positive_weight = float(training["positive_weight"])
+            if positive_weight <= 0:
+                raise ValueError("training.positive_weight must be positive")
+            return WeightedBCELossSpec(positive_weight=positive_weight)
+        case LossMode.BCE_DICE:
+            positive_weight = float(
+                training.get("positive_weight", DEFAULT_BCE_DICE_POSITIVE_WEIGHT)
+            )
+            if positive_weight <= 0:
+                raise ValueError("training.positive_weight must be positive")
+            dice_weight = float(training.get("dice_weight", DEFAULT_DICE_WEIGHT))
+            if not 0.0 < dice_weight <= 1.0:
+                raise ValueError(
+                    "training.dice_weight must be greater than zero and at most one"
+                )
+            return BCEDiceLossSpec(
+                positive_weight=positive_weight,
+                dice_weight=dice_weight,
+            )
+
+
+def augmentation_config_from_dataset(dataset: DatasetSettings) -> AugmentationConfig:
+    """Parse and validate train-split augmentation settings from dataset config.
+
+    Args:
+        dataset: Dataset section of an experiment configuration.
+
+    Returns:
+        Validated augmentation configuration for ``SpaceNetDataset``.
+
+    Raises:
+        ValueError: If probabilities, jitter bounds, or scale bounds are invalid.
+    """
+    geometric = bool(dataset.get("augment", False))
+    photometric = bool(dataset.get("photometric_augment", DEFAULT_PHOTOMETRIC_AUGMENT))
+    photometric_prob = float(dataset.get("photometric_prob", DEFAULT_PHOTOMETRIC_PROB))
+    brightness_jitter = float(
+        dataset.get("brightness_jitter", DEFAULT_BRIGHTNESS_JITTER)
+    )
+    contrast_jitter = float(dataset.get("contrast_jitter", DEFAULT_CONTRAST_JITTER))
+    gamma_jitter = float(dataset.get("gamma_jitter", DEFAULT_GAMMA_JITTER))
+    scale = bool(dataset.get("scale_augment", DEFAULT_SCALE_AUGMENT))
+    scale_prob = float(dataset.get("scale_prob", DEFAULT_SCALE_PROB))
+    scale_min = float(dataset.get("scale_min", DEFAULT_SCALE_MIN))
+    scale_max = float(dataset.get("scale_max", DEFAULT_SCALE_MAX))
+
+    if not 0.0 <= photometric_prob <= 1.0:
+        raise ValueError("dataset.photometric_prob must be between zero and one")
+    if brightness_jitter < 0.0 or brightness_jitter >= 1.0:
+        raise ValueError(
+            "dataset.brightness_jitter must be non-negative and less than one"
+        )
+    if contrast_jitter < 0.0 or contrast_jitter >= 1.0:
+        raise ValueError(
+            "dataset.contrast_jitter must be non-negative and less than one"
+        )
+    if gamma_jitter < 0.0 or gamma_jitter >= 1.0:
+        raise ValueError("dataset.gamma_jitter must be non-negative and less than one")
+    if not 0.0 <= scale_prob <= 1.0:
+        raise ValueError("dataset.scale_prob must be between zero and one")
+    if scale_min <= 0.0:
+        raise ValueError("dataset.scale_min must be positive")
+    if scale_max < scale_min:
+        raise ValueError("dataset.scale_max must be at least dataset.scale_min")
+
+    return AugmentationConfig(
+        geometric=geometric,
+        photometric=photometric,
+        photometric_prob=photometric_prob,
+        brightness_jitter=brightness_jitter,
+        contrast_jitter=contrast_jitter,
+        gamma_jitter=gamma_jitter,
+        scale=scale,
+        scale_prob=scale_prob,
+        scale_min=scale_min,
+        scale_max=scale_max,
+    )
 
 
 def validate_spatial_split_matches_manifest(

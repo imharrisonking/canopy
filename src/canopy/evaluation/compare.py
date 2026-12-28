@@ -36,12 +36,13 @@ from canopy.training.benchmark import (
 from canopy.training.config import (
     ExperimentConfig,
     PrecisionMode,
+    loss_spec_from_config,
     validate_experiment_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
 from canopy.training.engine import _reset_peak_cuda_memory
-from canopy.training.losses import masked_binary_cross_entropy_sum
+from canopy.training.losses import LossAccumulator
 from canopy.training.run_artifacts import _git_revision, write_json_atomically
 from canopy.visualisation.comparison import (
     ComparisonTileRecord,
@@ -477,11 +478,9 @@ def _evaluate_candidate_split(
         pin_memory=device.type == "cuda",
     )
     split_counts = BinaryCounts()
-    loss_total = 0.0
-    valid_total = 0
+    loss_accumulator = LossAccumulator(loss_spec_from_config(config["training"]))
     tile_scores: dict[str, TileScoreRecord] = {}
     ordered_scores: list[TileScoreRecord] = []
-    positive_weight = float(config["training"]["positive_weight"])
 
     with torch.inference_mode():
         for images, targets, valid, tile_ids in loader:
@@ -489,15 +488,7 @@ def _evaluate_candidate_split(
             targets = targets.to(device, non_blocking=device.type == "cuda")
             valid = valid.to(device, non_blocking=device.type == "cuda")
             logits = model(images)
-            loss_sum, valid_count = masked_binary_cross_entropy_sum(
-                logits,
-                targets,
-                valid,
-                positive_weight=positive_weight,
-            )
-            if valid_count:
-                loss_total += float(loss_sum.item())
-                valid_total += valid_count
+            loss_accumulator.update(logits, targets, valid)
             split_counts.update(logits, targets, valid, threshold=threshold)
             for idx, tile_id in enumerate(tile_ids):
                 tile_counter = BinaryCounts()
@@ -524,11 +515,11 @@ def _evaluate_candidate_split(
                 tile_scores[tile_id] = score_rec
                 ordered_scores.append(score_rec)
 
-    if valid_total == 0:
+    if loss_accumulator.valid_count == 0:
         raise ValueError(f"Split {dataset.split!r} contains no observed pixels")
 
     metrics: dict[str, float | int] = {
-        "loss": loss_total / valid_total,
+        "loss": loss_accumulator.mean_loss(),
         "sample_count": len(dataset),
         **split_counts.as_metrics(),
     }

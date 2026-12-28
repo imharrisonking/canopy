@@ -11,6 +11,8 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | [`spacenet2-resnet34-unet.toml`](spacenet2-resnet34-unet.toml) | Pretrained `torchvision` ResNet-34 U-Net (`batch_size = 4`, `lr = 3e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
 | [`spacenet2-efficientnet-b0-unet.toml`](spacenet2-efficientnet-b0-unet.toml) | Pretrained `torchvision` EfficientNet-B0 U-Net (`batch_size = 4`, `lr = 5e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
 | [`spacenet2-convnext-tiny-unet.toml`](spacenet2-convnext-tiny-unet.toml) | Pretrained `torchvision` ConvNeXt-Tiny U-Net (`batch_size = 4`, `lr = 2e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
+| [`spacenet2-convnext-tiny-unet-bce-dice.toml`](spacenet2-convnext-tiny-unet-bce-dice.toml) | ConvNeXt-Tiny U-Net with nodata-aware convex `bce_dice` loss (`dice_weight = 0.5`, `positive_weight = 1.0`, #41 winning recipe: `0.7263` Paris test IoU) | 1000 m | 30 |
+| [`spacenet2-convnext-tiny-unet-bce-dice-aug.toml`](spacenet2-convnext-tiny-unet-bce-dice-aug.toml) | ConvNeXt-Tiny U-Net with `bce_dice` loss plus train-only photometric (brightness/contrast/gamma) and mild scale/crop augmentations (`[0.85, 1.15]`) | 1000 m | 30 |
 | [`spacenet2-swin-v2-t-unet.toml`](spacenet2-swin-v2-t-unet.toml) | Pretrained `torchvision` Swin-V2-Tiny U-Net (`batch_size = 4`, `lr = 1.5e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16, BSD-3-Clause) | 1000 m | 30 |
 | [`spacenet2-segformer-b0.toml`](spacenet2-segformer-b0.toml) | Pretrained `nvidia/mit-b0` SegFormer (`batch_size = 4`, `lr = 2e-4`, cosine schedule with 2-ep warmup, BF16, NVIDIA Non-Commercial research ref) | 1000 m | 30 |
 | [`spacenet2-unet-opt-dataloader.toml`](spacenet2-unet-opt-dataloader.toml) | Isolated DataLoader tuning ablation (`num_workers = 2`, `persistent_workers`, `prefetch_factor = 2`) | 1000 m | 30 |
@@ -67,16 +69,26 @@ num_workers = 0                    # integer >= 0
 # persistent_workers = false       # optional bool; requires num_workers > 0
 # prefetch_factor = 2              # optional int >= 1; requires num_workers > 0
 augment = true                     # optional bool; joint flips + 90-degree rotations on train split
+# photometric_augment = false      # optional bool; brightness/contrast/gamma jitter on observed train pixels
+# photometric_prob = 0.8           # optional float in [0, 1]
+# brightness_jitter = 0.15         # optional float in [0, 1); multiplicative gain range 1 ± jitter
+# contrast_jitter = 0.15           # optional float in [0, 1); contrast scaling around observed mean
+# gamma_jitter = 0.15              # optional float in [0, 1); gamma exponent range 1 ± jitter
+# scale_augment = false            # optional bool; mild random zoom-in crop or zero-padded zoom-out (train only)
+# scale_prob = 0.5                 # optional float in [0, 1]
+# scale_min = 0.85                 # optional float > 0
+# scale_max = 1.15                 # optional float >= scale_min
 
 [training]
 epochs = 30                        # integer >= 1
 optimizer = "adamw"                # currently only "adamw"
-loss = "weighted_bce_with_logits"  # currently only "weighted_bce_with_logits"
+loss = "weighted_bce_with_logits"  # "weighted_bce_with_logits" or "bce_dice"
 learning_rate = 0.001              # float > 0
 weight_decay = 0.0001              # optional float >= 0
 # lr_scheduler = "none"            # optional: "none" (default) or "cosine"
 # warmup_epochs = 0                # optional int >= 0 and < epochs; linear warmup before cosine decay
-positive_weight = 10.0             # float > 0; foreground class weight in BCE loss
+positive_weight = 10.0             # float > 0; required for weighted_bce_with_logits, defaults to 1.0 for bce_dice
+# dice_weight = 0.5                # optional float in (0, 1]; bce_dice only: (1 - dice_weight)*BCE + dice_weight*SoftDice
 threshold = 0.5                    # float in [0, 1]; probability threshold for foreground mask
 checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpoint.pt writes
 # precision = "fp32"               # optional: "fp32" (default), "bf16", or "fp16" (CUDA-only with GradScaler)

@@ -11,6 +11,7 @@ from torch import nn
 
 from canopy.evaluation.policy import DEFAULT_GALLERY_COUNT, DEFAULT_GALLERY_SEED
 from canopy.evaluation.runner import evaluate_model
+from canopy.training.config import WeightedBCELossSpec
 from canopy.visualisation.training import render_prediction_gallery
 
 
@@ -55,6 +56,7 @@ def test_default_gallery_is_seeded_balanced_and_keeps_full_split_metrics(
     dataset = _MemoryDataset()
     model = _ZeroLogitModel()
 
+    loss_spec = WeightedBCELossSpec(positive_weight=1.0)
     metrics, examples = evaluate_model(
         model,
         dataset,  # type: ignore[arg-type]
@@ -62,7 +64,7 @@ def test_default_gallery_is_seeded_balanced_and_keeps_full_split_metrics(
         batch_size=5,
         num_workers=0,
         threshold=0.5,
-        positive_weight=1.0,
+        loss_spec=loss_spec,
     )
     repeated_metrics, repeated_examples = evaluate_model(
         model,
@@ -71,7 +73,7 @@ def test_default_gallery_is_seeded_balanced_and_keeps_full_split_metrics(
         batch_size=5,
         num_workers=0,
         threshold=0.5,
-        positive_weight=1.0,
+        loss_spec=loss_spec,
     )
     _, alternate_examples = evaluate_model(
         model,
@@ -80,7 +82,7 @@ def test_default_gallery_is_seeded_balanced_and_keeps_full_split_metrics(
         batch_size=5,
         num_workers=0,
         threshold=0.5,
-        positive_weight=1.0,
+        loss_spec=loss_spec,
         gallery_seed=DEFAULT_GALLERY_SEED + 1,
     )
 

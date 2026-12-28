@@ -98,6 +98,8 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 | **Full AOI `efficientnet-b0-unet` (pretrained, 11.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.6723 (@ 0.75)** | **0.8041** | **0.7777 / 0.8322** | **0.6798 (@ 0.75)** |
 | **Full AOI `resnet34-unet` (pretrained, 10.9 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.6808 (@ 0.75)** | **0.8101** | **0.7830 / 0.8391** | **0.6918 (@ 0.75)** |
 | **Full AOI `convnext-tiny-unet` (pretrained, 17.6 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.7103 (@ 0.85)** | **0.8306** | **0.8170 / 0.8447** | **0.7180 (@ 0.85)** |
+| **Full AOI `convnext-tiny-unet-bce-dice` (#41, `bce_dice`)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (29)** | **0.7185 (@ 0.35) / 0.7179 (@ 0.50)** | **0.8362** | **0.8251 / 0.8476** | **0.7263 (@ 0.35) / 0.7260 (@ 0.50)** |
+| Full AOI `convnext-tiny-unet-bce-dice-aug` (#41, + photo/scale aug) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.7151 (@ 0.35) / 0.7148 (@ 0.50) | 0.8339 | 0.8194 / 0.8489 | — (not selected on val) |
 | **Full AOI `swin-v2-t-unet` (pretrained, 29.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (20)** | **0.6982 (@ 0.85)** | **0.8223** | **0.8160 / 0.8286** | **0.7013 (@ 0.85)** |
 | **Full AOI `segformer-b0` (pretrained NC ref, 8.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (23)** | **0.6793 (@ 0.85)** | **0.8090** | **0.7740 / 0.8474** | **0.6913 (@ 0.85)** |
 
@@ -161,7 +163,7 @@ Add a `cloud-run-notes.md` file to the run directory with the provider, Modal GP
 
 - [x] A full-AOI snapshot (`a8145f16dfbe`, 1,148 tiles, 1 km density-stratified blocks) and reviewed/frozen split are recorded.
 - [x] The Modal wrapper completes on one CUDA GPU (`NVIDIA A10`) and records run provenance, hardware, software, settings, and history.
-- [ ] Remote interruption/resume verified. The CPU integration test exercises optimizer-bearing checkpoint resume; per-epoch Modal Volume commits verify persistence, not a successful remote resume.
+- [x] Remote interruption/resume verified. Both #41 ConvNeXt-Tiny runs were interrupted mid-training (epochs 14 and 12) by a workspace spend limit and resumed seamlessly from `latest_checkpoint.pt` on Modal A10 through epoch 30 after moving restored RNG state tensors to CPU (`eaf728c`).
 - [x] Best validation weights (`best_model.pt`) are distinct from the resume checkpoint (`latest_checkpoint.pt`).
 - [x] Validation (IoU 0.5099) and post-selection test (IoU 0.4744) metrics and balanced galleries are saved and traceable.
 - [x] Modal Volume outputs persist, are readable back, and match the recorded run.
