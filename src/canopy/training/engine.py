@@ -419,10 +419,12 @@ def train_model(
         start_epoch = int(checkpoint["epoch"]) + 1
         best_iou = float(checkpoint["best_validation_iou"])
         best_loss = float(checkpoint["best_validation_loss"])
-        train_generator.set_state(checkpoint["data_loader_rng_state"])
+        train_generator.set_state(checkpoint["data_loader_rng_state"].cpu())
         torch.set_rng_state(checkpoint["torch_rng_state"].cpu())
         if device.type == "cuda" and "cuda_rng_states" in checkpoint:
-            torch.cuda.set_rng_state_all(checkpoint["cuda_rng_states"])
+            torch.cuda.set_rng_state_all(
+                [state.cpu() for state in checkpoint["cuda_rng_states"]]
+            )
 
     train_model_handle, compile_call_seconds = prepare_model_for_training(
         raw_model, runtime_options

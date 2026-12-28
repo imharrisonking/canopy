@@ -762,3 +762,72 @@ def test_augmentations_are_train_only_and_bce_dice_smoke_run_succeeds(
         split="validation",
     )
     assert report["metrics"]["loss"] >= 0.0
+
+
+def test_resume_moves_rng_states_to_cpu_before_restoring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ensure resuming calls .cpu() on DataLoader and CUDA RNG ByteTensors."""
+    manifest_path = _prepare_smoke_snapshot(tmp_path)
+    source_config = (
+        Path(__file__).parents[1]
+        / "configs"
+        / "experiments"
+        / "spacenet2-unet-smoke.toml"
+    )
+    config_path = tmp_path / "two-epoch-rng-smoke.toml"
+    config_path.write_text(
+        source_config.read_text(encoding="utf-8").replace("epochs = 1", "epochs = 2"),
+        encoding="utf-8",
+    )
+    original_train_epoch = engine._train_epoch
+    calls = 0
+
+    def interrupt_second(*args: object, **kwargs: object) -> dict[str, float | int]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("stop after epoch 1")
+        return original_train_epoch(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_train_epoch", interrupt_second)
+    runs_dir = tmp_path / "runs"
+    with pytest.raises(RuntimeError, match="stop after epoch 1"):
+        engine.train_model(
+            manifest_path, config_path, device_name="cpu", runs_dir=runs_dir
+        )
+
+    checkpoint_path = next(runs_dir.iterdir()) / "latest_checkpoint.pt"
+    real_torch_load = engine.torch.load
+    cpu_calls: list[str] = []
+
+    class _TrackedState:
+        def __init__(self, key: str, tensor: torch.Tensor) -> None:
+            self._key = key
+            self._tensor = tensor
+
+        def cpu(self) -> torch.Tensor:
+            cpu_calls.append(self._key)
+            return self._tensor.cpu()
+
+    def wrapped_load(*args: object, **kwargs: object) -> object:
+        loaded = real_torch_load(*args, **kwargs)
+        assert isinstance(loaded, dict)
+        loaded["data_loader_rng_state"] = _TrackedState(
+            "data_loader_rng_state", loaded["data_loader_rng_state"]
+        )
+        loaded["torch_rng_state"] = _TrackedState(
+            "torch_rng_state", loaded["torch_rng_state"]
+        )
+        return loaded
+
+    monkeypatch.setattr(engine, "_train_epoch", original_train_epoch)
+    monkeypatch.setattr(engine.torch, "load", wrapped_load)
+    engine.train_model(
+        manifest_path,
+        config_path,
+        device_name="cpu",
+        runs_dir=runs_dir,
+        resume_checkpoint=checkpoint_path,
+    )
+    assert cpu_calls == ["data_loader_rng_state", "torch_rng_state"]
