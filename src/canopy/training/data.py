@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -341,7 +343,8 @@ class SpaceNetDataset(Dataset[TileSample]):
             sorted({sample.aoi for sample in self.samples})
         )
         self.resolution: tuple[int, int] | None = None
-        for sample in self.samples:
+
+        def _validate_sample_alignment(sample: _Sample) -> tuple[int, int]:
             with (
                 rasterio.open(sample.image_path) as image,
                 rasterio.open(sample.mask_path) as mask,
@@ -358,12 +361,25 @@ class SpaceNetDataset(Dataset[TileSample]):
                     raise ValueError(
                         f"Image/mask grids are not aligned for {sample.tile_id}"
                     )
-                if self.resolution is None:
-                    self.resolution = image.shape
-                elif image.shape != self.resolution:
-                    raise ValueError(
-                        "All samples in a split must share one image resolution"
-                    )
+                return (int(image.shape[0]), int(image.shape[1]))
+
+        if len(self.samples) <= 4:
+            shapes = [_validate_sample_alignment(sample) for sample in self.samples]
+        else:
+            workers = max(1, min(16, (os.cpu_count() or 4) * 4, len(self.samples)))
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="canopy-verify",
+            ) as executor:
+                shapes = list(executor.map(_validate_sample_alignment, self.samples))
+
+        for shape in shapes:
+            if self.resolution is None:
+                self.resolution = shape
+            elif shape != self.resolution:
+                raise ValueError(
+                    "All samples in a split must share one image resolution"
+                )
 
     def _resolve_sample(
         self, entry: dict[str, object], *, default_aoi: str = "unknown"
