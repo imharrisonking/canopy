@@ -529,6 +529,7 @@ def evaluate_remote(
     manifest_snapshot_id = str(
         json.loads(manifest_path.read_text(encoding="utf-8"))["snapshot_id"]
     )
+    is_cross_snapshot = False
     run_metadata_path = run_dir / "run.json"
     if run_metadata_path.is_file():
         run_snapshot_id = str(
@@ -544,6 +545,7 @@ def evaluate_remote(
                     f"was trained on dataset_snapshot_id={run_snapshot_id!r} "
                     "(pass --allow-cross-snapshot to explicitly permit cross-snapshot evaluation)"
                 )
+            is_cross_snapshot = True
             logger.warning(
                 "Cross-snapshot Modal evaluation enabled: run %s (trained on %s) "
                 "evaluated on manifest %s (%s)",
@@ -552,7 +554,11 @@ def evaluate_remote(
                 manifest_relative_path,
                 manifest_snapshot_id[:12],
             )
-    output_dir = run_dir / "evaluation" / split
+    output_dir = (
+        run_dir / "evaluation" / f"cross-snapshot-{manifest_snapshot_id[:12]}" / split
+        if is_cross_snapshot
+        else run_dir / "evaluation" / split
+    )
     device = resolve_device(DeviceType.CUDA)
     checkpoint_path = run_dir / "best_model.pt"
     resolved_threshold = threshold

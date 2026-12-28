@@ -117,45 +117,6 @@ def _extract_polygon_geometries(
     )
 
 
-def _iter_xy_coordinates(node: object) -> list[tuple[float, float]]:
-    """Flatten nested GeoJSON coordinate sequences into ``(x, y)`` pairs."""
-    if (
-        isinstance(node, (list, tuple))
-        and len(node) >= 2
-        and isinstance(node[0], (int, float))
-        and isinstance(node[1], (int, float))
-    ):
-        return [(float(node[0]), float(node[1]))]
-    if isinstance(node, (list, tuple)):
-        points: list[tuple[float, float]] = []
-        for child in node:
-            points.extend(_iter_xy_coordinates(child))
-        return points
-    return []
-
-
-def _any_geometry_intersects_bounds(
-    geometries: list[Polygon | MultiPolygon],
-    bounds: tuple[float, float, float, float],
-) -> bool:
-    """Check whether any reprojected geometry bounding box overlaps ``bounds``."""
-    img_left, img_bottom, img_right, img_top = bounds
-    for geometry in geometries:
-        coords = _iter_xy_coordinates(geometry.get("coordinates"))
-        if not coords:
-            continue
-        xs = [point[0] for point in coords]
-        ys = [point[1] for point in coords]
-        if (
-            min(xs) <= img_right
-            and max(xs) >= img_left
-            and min(ys) <= img_top
-            and max(ys) >= img_bottom
-        ):
-            return True
-    return False
-
-
 def _read_projected_footprints(
     label_path: Path,
     destination_crs: CRS,
@@ -281,21 +242,23 @@ def write_footprint_mask(
                     f"Cannot rasterize building polygons from {label_path}: {error}"
                 ) from error
             if not np.any(mask & valid):
-                image_bounds = (
-                    float(image.bounds.left),
-                    float(image.bounds.bottom),
-                    float(image.bounds.right),
-                    float(image.bounds.top),
+                touched = rasterize(
+                    ((geometry, 1) for geometry in geometries),
+                    out_shape=(tile.height, tile.width),
+                    transform=tile.transform,
+                    fill=0,
+                    dtype="uint8",
+                    all_touched=True,
                 )
-                if not _any_geometry_intersects_bounds(geometries, image_bounds):
+                if not np.any(touched):
                     raise SpaceNetPreparationError(
                         f"{annotation_count} footprints in {label_path} rasterize to "
                         "no valid pixels on the paired image grid; check the label CRS "
                         "and image/label pairing"
                     )
                 logger.debug(
-                    "%d sub-pixel/nodata-edge footprint(s) in %s intersected tile "
-                    "bounds but rasterized to 0 valid pixels",
+                    "%d sub-pixel/nodata-edge footprint(s) in %s touched tile "
+                    "pixels but rasterized to 0 valid pixel centers",
                     annotation_count,
                     label_path.name,
                 )

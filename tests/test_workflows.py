@@ -714,6 +714,62 @@ def test_modal_evaluate_remote_rejects_snapshot_id_mismatch(
         )
 
 
+def test_modal_evaluate_remote_cross_snapshot_preserves_original_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Write cross-snapshot Modal evaluations into a snapshot-scoped subdirectory."""
+    import torch
+
+    import canopy.evaluation.runner as eval_runner
+    import canopy.training.engine as train_engine
+    import canopy.visualisation.training as vis_training
+    import workflows.backends.modal as modal_module
+
+    volume_root = tmp_path / "mnt" / "canopy"
+    manifest_dir = volume_root / "datasets" / "all4-1km"
+    manifest_dir.mkdir(parents=True)
+    target_snapshot = "3dca3c79267c3a810f535305ad0a9adc"
+    (manifest_dir / "manifest.json").write_text(
+        json.dumps({"snapshot_id": target_snapshot}), encoding="utf-8"
+    )
+    run_dir = volume_root / "runs" / "inv-1" / "paris-run"
+    original_eval = run_dir / "evaluation" / "test"
+    original_eval.mkdir(parents=True)
+    (original_eval / "metrics.json").write_text(
+        json.dumps({"preserved": True}), encoding="utf-8"
+    )
+    (run_dir / "run.json").write_text(
+        json.dumps({"dataset_snapshot_id": "a8145f16dfbe754a"}), encoding="utf-8"
+    )
+    (run_dir / "best_model.pt").write_bytes(b"stub")
+
+    monkeypatch.setattr(modal_module, "VOLUME_ROOT", volume_root)
+    monkeypatch.setattr(modal_module.VOLUME, "commit", lambda: None)
+    monkeypatch.setattr(train_engine, "resolve_device", lambda _: torch.device("cpu"))
+    monkeypatch.setattr(
+        eval_runner,
+        "evaluate_checkpoint",
+        lambda *args, **kwargs: ({"dataset_snapshot_id": target_snapshot}, []),
+    )
+    monkeypatch.setattr(
+        vis_training, "render_prediction_gallery", lambda *args, **kwargs: []
+    )
+
+    rel_report = modal_module.evaluate_remote.local(
+        "datasets/all4-1km/manifest.json",
+        "runs/inv-1/paris-run",
+        EvaluationSplit.TEST.value,
+        allow_cross_snapshot=True,
+    )
+    assert rel_report == (
+        f"runs/inv-1/paris-run/evaluation/cross-snapshot-{target_snapshot[:12]}/test/metrics.json"
+    )
+    assert json.loads((original_eval / "metrics.json").read_text(encoding="utf-8")) == {
+        "preserved": True
+    }
+    assert (volume_root / rel_report).is_file()
+
+
 def test_modal_backend_rejects_mismatched_volume_name_for_remote_workers(
     tmp_path: Path,
 ) -> None:

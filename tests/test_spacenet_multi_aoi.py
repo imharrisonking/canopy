@@ -622,3 +622,60 @@ def test_preparation_skips_degenerate_clip_geometries_and_subpixel_slivers(
             aois=[SpaceNetAOI.VEGAS],
             block_size_m=1000.0,
         )
+
+    # A MultiPolygon whose disjoint parts lie outside opposite sides of the tile
+    # (so its combined bounding box straddles the tile) must also fail fast.
+    straddle_raw = tmp_path / "straddle-raw"
+    _write_synthetic_aoi_tiles(
+        straddle_raw, SpaceNetAOI.VEGAS, base_lon=-115.20, base_lat=36.10, count=4
+    )
+    straddle_label = (
+        straddle_raw
+        / "AOI_2_Vegas"
+        / "geojson_buildings"
+        / "SN2_buildings_train_AOI_2_Vegas_geojson_buildings_img1.geojson"
+    )
+    straddle_label.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": "straddling-multipolygon"},
+                        "geometry": {
+                            "type": "MultiPolygon",
+                            "coordinates": [
+                                [
+                                    [
+                                        [-115.21, 36.10],
+                                        [-115.205, 36.10],
+                                        [-115.205, 36.101],
+                                        [-115.21, 36.101],
+                                        [-115.21, 36.10],
+                                    ]
+                                ],
+                                [
+                                    [
+                                        [-115.19, 36.10],
+                                        [-115.185, 36.10],
+                                        [-115.185, 36.101],
+                                        [-115.19, 36.101],
+                                        [-115.19, 36.10],
+                                    ]
+                                ],
+                            ],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpaceNetPreparationError, match="no valid pixels"):
+        prepare_spacenet2_from_raw(
+            raw_dir=straddle_raw,
+            output_dir=tmp_path / "prepared" / "vegas-straddle",
+            aois=[SpaceNetAOI.VEGAS],
+            block_size_m=1000.0,
+        )

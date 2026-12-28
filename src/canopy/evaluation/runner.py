@@ -194,6 +194,7 @@ def _evaluate_model_with_breakdown(
     loss_spec: LossSpec,
     capture_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
+    collect_per_aoi: bool = True,
 ) -> tuple[
     dict[str, float | int],
     dict[str, dict[str, float | int]],
@@ -211,7 +212,7 @@ def _evaluate_model_with_breakdown(
     )
     counts = BinaryCounts()
     loss_accumulator = LossAccumulator(loss_spec)
-    raw_aoi_map = getattr(dataset, "aoi_by_tile_id", None)
+    raw_aoi_map = getattr(dataset, "aoi_by_tile_id", None) if collect_per_aoi else None
     aoi_by_tile_id: dict[str, str] = (
         dict(raw_aoi_map) if isinstance(raw_aoi_map, dict) else {}
     )
@@ -229,20 +230,21 @@ def _evaluate_model_with_breakdown(
             loss_accumulator.update(logits, targets, valid)
             counts.update(logits, targets, valid, threshold)
             for index, tile_id in enumerate(tile_ids):
-                aoi = aoi_by_tile_id.get(tile_id)
-                if aoi is not None:
-                    if aoi not in aoi_counts:
-                        aoi_counts[aoi] = BinaryCounts()
-                        aoi_losses[aoi] = LossAccumulator(loss_spec)
-                        aoi_sample_counts[aoi] = 0
-                    tile_logits = logits[index : index + 1]
-                    tile_targets = targets[index : index + 1]
-                    tile_valid = valid[index : index + 1]
-                    aoi_counts[aoi].update(
-                        tile_logits, tile_targets, tile_valid, threshold
-                    )
-                    aoi_losses[aoi].update(tile_logits, tile_targets, tile_valid)
-                    aoi_sample_counts[aoi] += 1
+                if collect_per_aoi:
+                    aoi = aoi_by_tile_id.get(tile_id)
+                    if aoi is not None:
+                        if aoi not in aoi_counts:
+                            aoi_counts[aoi] = BinaryCounts()
+                            aoi_losses[aoi] = LossAccumulator(loss_spec)
+                            aoi_sample_counts[aoi] = 0
+                        tile_logits = logits[index : index + 1]
+                        tile_targets = targets[index : index + 1]
+                        tile_valid = valid[index : index + 1]
+                        aoi_counts[aoi].update(
+                            tile_logits, tile_targets, tile_valid, threshold
+                        )
+                        aoi_losses[aoi].update(tile_logits, tile_targets, tile_valid)
+                        aoi_sample_counts[aoi] += 1
                 gallery.add(
                     {
                         "tile_id": tile_id,
@@ -315,6 +317,7 @@ def evaluate_model(
         loss_spec=loss_spec,
         capture_count=capture_count,
         gallery_seed=gallery_seed,
+        collect_per_aoi=False,
     )
     return metrics, examples
 
