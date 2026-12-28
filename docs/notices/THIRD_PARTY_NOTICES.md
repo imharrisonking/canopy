@@ -1,6 +1,6 @@
 # Third-Party Notices and Attribution
 
-This bundle (`canopy-convnext-tiny-unet-spacenet2-all4-v1`) incorporates or is
+This bundle (`canopy-convnext-v1`) incorporates or is
 derived from the following open datasets and software components.
 
 ## 1. SpaceNet 2 Building Detection Dataset

@@ -231,17 +231,17 @@ Download the reviewed 4-AOI `ConvNeXt-Tiny U-Net` weights-only bundle (`0.8003` 
 
 ```sh
 mkdir -p models
-curl -fL -o models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz \
-  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz
+curl -fL -o models/canopy-convnext-v1.tar.gz \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-v1.tar.gz
 curl -fL -o models/SHA256SUMS.txt \
   https://github.com/imharrisonking/canopy/releases/download/v0.7.0/SHA256SUMS.txt
 (cd models && sha256sum -c SHA256SUMS.txt)
-tar -xzf models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz -C models
+tar -xzf models/canopy-convnext-v1.tar.gz -C models
 
 uv run --locked python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
 uv run --locked --extra inference canopy infer \
   --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
-  --artifact models/canopy-convnext-tiny-unet-spacenet2-all4-v1 \
+  --artifact models/canopy-convnext-v1 \
   --output-dir runs/infer-paris-img1648 \
   --device cpu \
   --min-area-m2 10

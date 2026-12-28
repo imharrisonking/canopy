@@ -32,22 +32,22 @@ credentials:
 ```sh
 # 1. Download the reviewed bundle archive and checksum file from Release v0.7.0
 mkdir -p models
-curl -fL -o models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz \
-  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz
+curl -fL -o models/canopy-convnext-v1.tar.gz \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-v1.tar.gz
 curl -fL -o models/SHA256SUMS.txt \
   https://github.com/imharrisonking/canopy/releases/download/v0.7.0/SHA256SUMS.txt
 
-# 2. Verify archive integrity (expected: 1edc7e14dc3c28a30033c2f53a9def0d32041bf44031c20e6a3e4a600b37cae9)
+# 2. Verify archive integrity (expected: 5abdd40aa59c8a0750c73cd99b8203d1d889b4da7555e7884047920a7d700885)
 (cd models && sha256sum -c SHA256SUMS.txt)   # macOS: shasum -a 256 -c SHA256SUMS.txt
 
 # 3. Extract the portable bundle (model.safetensors, inference-config.json, MODEL_CARD.md, notices)
-tar -xzf models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz -C models
+tar -xzf models/canopy-convnext-v1.tar.gz -C models
 
 # 4. Extract the attributed Paris smoke fixture and run local CPU inference
 uv run --locked python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
 uv run --locked --extra inference canopy infer \
   --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
-  --artifact models/canopy-convnext-tiny-unet-spacenet2-all4-v1 \
+  --artifact models/canopy-convnext-v1 \
   --output-dir runs/infer-paris-img1648 \
   --device cpu \
   --min-area-m2 10
@@ -55,7 +55,7 @@ uv run --locked --extra inference canopy infer \
 
 | Release asset (`v0.7.0`) | Size | SHA-256 |
 | --- | ---: | --- |
-| `canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz` | `113.06 MiB` (`118,550,057 B`) | `1edc7e14dc3c28a30033c2f53a9def0d32041bf44031c20e6a3e4a600b37cae9` |
+| `canopy-convnext-v1.tar.gz` | `113.06 MiB` (`118,550,093 B`) | `5abdd40aa59c8a0750c73cd99b8203d1d889b4da7555e7884047920a7d700885` |
 | `model.safetensors` (inside archive, verified automatically on load) | `121.87 MiB` (`127,791,844 B`) | `95d2430ae786fd0c6c6ff08f2fdd82f24a9822ae5e411fc1e909ab1835729db2` |
 
 ## Model artifact adapters
@@ -85,12 +85,12 @@ Convert any completed training run into a portable `safetensors` bundle
 ```sh
 uv run --locked --extra inference canopy export-bundle \
   --run-dir runs/<run-id> \
-  --output-dir models/canopy-convnext-tiny-unet-spacenet2-all4-v1 \
+  --output-dir models/canopy-convnext-v1 \
   --threshold 0.45 \
   --model-card docs/MODEL_CARD.md \
   --notice-file docs/notices/LICENSE-WEIGHTS.txt \
   --notice-file docs/notices/THIRD_PARTY_NOTICES.md \
-  --archive models/release/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz
+  --archive models/release/canopy-convnext-v1.tar.gz
 ```
 
 ## Input, tiling, nodata, and CRS conventions

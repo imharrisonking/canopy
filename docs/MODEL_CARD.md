@@ -6,8 +6,8 @@ This model card documents the reviewed public building-footprint segmentation bu
 
 | Field | Value |
 | --- | --- |
-| **Bundle name** | `canopy-convnext-tiny-unet-spacenet2-all4-v1` |
-| **GitHub Release** | [`v0.7.0`](https://github.com/imharrisonking/canopy/releases/tag/v0.7.0) (`canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz` + `SHA256SUMS.txt`) |
+| **Bundle name** | `canopy-convnext-v1` |
+| **GitHub Release** | [`v0.7.0`](https://github.com/imharrisonking/canopy/releases/tag/v0.7.0) (`canopy-convnext-v1.tar.gz` + `SHA256SUMS.txt`) |
 | **Task** | Binary building-footprint semantic segmentation from high-resolution RGB satellite imagery |
 | **Architecture** | `convnext_unet` (`torchvision` `convnext_tiny` encoder + progressive bilinear U-Net skip decoder) |
 | **Parameters** | `31,940,225` (all FP32 in `model.safetensors`, `127,791,844` bytes / `121.87 MiB`) |
