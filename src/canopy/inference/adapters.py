@@ -445,6 +445,14 @@ def export_inference_bundle(
     validate_inference_settings(exported_settings)
 
     bundle_dir = output_dir.resolve()
+    if (
+        bundle_dir == loaded.provenance.artifact_path
+        or (bundle_dir / TRAINING_RUN_WEIGHTS_FILENAME).exists()
+        or (bundle_dir / "latest_checkpoint.pt").exists()
+    ):
+        raise InferenceError(
+            f"Refusing to export a portable bundle into training run directory: {bundle_dir}"
+        )
     bundle_dir.mkdir(parents=True, exist_ok=True)
     weights_path = bundle_dir / BUNDLE_WEIGHTS_FILENAME
     config_path = bundle_dir / BUNDLE_CONFIG_FILENAME
@@ -497,6 +505,7 @@ def package_bundle_archive(
     archive_path: Path,
     *,
     checksum_path: Path | None = None,
+    include_files: Sequence[Path] | None = None,
 ) -> PackagedReleaseBundle:
     """Package a validated portable bundle into a deterministic ``.tar.gz`` and checksum file.
 
@@ -506,6 +515,10 @@ def package_bundle_archive(
         archive_path: Destination ``.tar.gz`` archive path.
         checksum_path: Optional destination SHA-256 checksum file path. Defaults
             to ``SHA256SUMS.txt`` beside ``archive_path``.
+        include_files: Optional explicit list of files inside ``bundle_dir`` to
+            package. When omitted, all top-level bundle files are validated and
+            packaged while rejecting symlinks, subdirectories, hidden files, and
+            training checkpoint files.
 
     Returns:
         Paths, SHA-256 digest, and member list of the packaged release archive.
@@ -513,23 +526,28 @@ def package_bundle_archive(
     Raises:
         FileNotFoundError: If ``bundle_dir`` does not exist.
         InferenceError: If ``bundle_dir`` fails bundle or checksum validation,
-            ``archive_path`` does not end with ``.tar.gz``, or an output path
-            lies inside ``bundle_dir``.
+            ``archive_path`` does not end with ``.tar.gz``, output paths collide
+            or lie inside ``bundle_dir``, or unexpected/unsafe member paths exist.
     """
     resolved_bundle = bundle_dir.resolve(strict=True)
     if not resolved_bundle.is_dir():
         raise InferenceError(f"Bundle path is not a directory: {resolved_bundle}")
 
     config_path = resolved_bundle / BUNDLE_CONFIG_FILENAME
-    if not config_path.is_file():
+    if config_path.is_symlink() or not config_path.is_file():
         raise InferenceError(
             f"Inference bundle {resolved_bundle} is missing {BUNDLE_CONFIG_FILENAME}"
         )
     raw_config: object = json.loads(config_path.read_text(encoding="utf-8"))
     _, metadata = parse_bundle_config(raw_config, source_path=config_path)
     weights_file = str(metadata["weights_file"])
-    weights_path = (resolved_bundle / weights_file).resolve()
-    if not weights_path.is_file() or not weights_path.is_relative_to(resolved_bundle):
+    weights_entry = resolved_bundle / weights_file
+    weights_path = weights_entry.resolve()
+    if (
+        weights_entry.is_symlink()
+        or not weights_path.is_file()
+        or not weights_path.is_relative_to(resolved_bundle)
+    ):
         raise InferenceError(
             f"Inference bundle {resolved_bundle} is missing weights file {weights_file!r}"
         )
@@ -554,6 +572,11 @@ def package_bundle_archive(
         if checksum_path is None
         else checksum_path.resolve()
     )
+    if resolved_checksum == resolved_archive:
+        raise InferenceError(
+            f"Checksum path {resolved_checksum} must differ from archive path "
+            f"{resolved_archive}"
+        )
     if resolved_archive.is_relative_to(resolved_bundle):
         raise InferenceError(
             f"Archive path {resolved_archive} must not lie inside bundle directory "
@@ -565,17 +588,10 @@ def package_bundle_archive(
             f"{resolved_bundle}"
         )
 
-    bundle_files = sorted(
-        (
-            path
-            for path in resolved_bundle.rglob("*")
-            if path.is_file()
-            and not path.name.endswith(".tmp")
-            and not any(
-                part.startswith(".") for part in path.relative_to(resolved_bundle).parts
-            )
-        ),
-        key=lambda path: path.relative_to(resolved_bundle).as_posix(),
+    bundle_files = _collect_bundle_archive_members(
+        resolved_bundle,
+        required_files=(config_path, weights_path),
+        include_files=include_files,
     )
 
     resolved_archive.parent.mkdir(parents=True, exist_ok=True)
@@ -620,6 +636,56 @@ def package_bundle_archive(
     )
 
 
+def _collect_bundle_archive_members(
+    resolved_bundle: Path,
+    *,
+    required_files: tuple[Path, ...],
+    include_files: Sequence[Path] | None,
+) -> list[Path]:
+    forbidden_suffixes = {".pt", ".pth", ".ckpt", ".tmp"}
+    if include_files is not None:
+        candidates = list(include_files)
+    else:
+        candidates = list(resolved_bundle.iterdir())
+
+    validated: dict[str, Path] = {}
+    for entry in candidates:
+        if entry.is_symlink():
+            raise InferenceError(
+                f"Refusing to package symbolic link inside bundle directory: {entry}"
+            )
+        resolved = entry.resolve(strict=True)
+        if (
+            not resolved.is_relative_to(resolved_bundle)
+            or resolved.parent != resolved_bundle
+        ):
+            raise InferenceError(
+                f"Archive member must be a top-level regular file inside "
+                f"{resolved_bundle}: {entry}"
+            )
+        if not resolved.is_file():
+            raise InferenceError(
+                f"Unexpected non-file entry in bundle directory: {resolved}"
+            )
+        if resolved.name.startswith("."):
+            raise InferenceError(
+                f"Refusing to package hidden file in bundle directory: {resolved.name!r}"
+            )
+        if resolved.suffix.lower() in forbidden_suffixes:
+            raise InferenceError(
+                f"Refusing to package unsupported/checkpoint file in bundle directory: "
+                f"{resolved.name!r}"
+            )
+        validated[resolved.name] = resolved
+
+    for required in required_files:
+        if required.name not in validated:
+            raise InferenceError(
+                f"Archive member list is missing required bundle file: {required.name!r}"
+            )
+    return [validated[name] for name in sorted(validated)]
+
+
 def _resolve_regular_file(path: Path | None, *, label: str) -> Path | None:
     if path is None:
         return None
@@ -635,12 +701,21 @@ def _validate_notice_files(notice_paths: Sequence[Path]) -> tuple[Path, ...]:
         BUNDLE_CONFIG_FILENAME,
         BUNDLE_MODEL_CARD_FILENAME,
     }
+    forbidden_suffixes = {".pt", ".pth", ".ckpt", ".tmp"}
     seen: set[str] = set()
     resolved_files: list[Path] = []
     for raw_path in notice_paths:
         resolved = raw_path.resolve(strict=True)
         if not resolved.is_file():
             raise InferenceError(f"Notice path is not a regular file: {resolved}")
+        if resolved.name.startswith("."):
+            raise InferenceError(
+                f"Notice filename must not be hidden: {resolved.name!r}"
+            )
+        if resolved.suffix.lower() in forbidden_suffixes:
+            raise InferenceError(
+                f"Notice filename has unsupported extension: {resolved.name!r}"
+            )
         if resolved.name in reserved:
             raise InferenceError(
                 f"Notice filename {resolved.name!r} conflicts with a reserved bundle file"

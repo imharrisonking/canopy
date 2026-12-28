@@ -37,7 +37,7 @@ curl -fL -o models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz \
 curl -fL -o models/SHA256SUMS.txt \
   https://github.com/imharrisonking/canopy/releases/download/v0.7.0/SHA256SUMS.txt
 
-# 2. Verify archive integrity (expected: f9f1d049a7988d959086a202e61934c6bf4ceaad61654f108a43a333711d2b0e)
+# 2. Verify archive integrity (expected: 1edc7e14dc3c28a30033c2f53a9def0d32041bf44031c20e6a3e4a600b37cae9)
 (cd models && sha256sum -c SHA256SUMS.txt)   # macOS: shasum -a 256 -c SHA256SUMS.txt
 
 # 3. Extract the portable bundle (model.safetensors, inference-config.json, MODEL_CARD.md, notices)
@@ -55,7 +55,7 @@ uv run --locked --extra inference canopy infer \
 
 | Release asset (`v0.7.0`) | Size | SHA-256 |
 | --- | ---: | --- |
-| `canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz` | `113.06 MiB` (`118,549,488 B`) | `f9f1d049a7988d959086a202e61934c6bf4ceaad61654f108a43a333711d2b0e` |
+| `canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz` | `113.06 MiB` (`118,550,057 B`) | `1edc7e14dc3c28a30033c2f53a9def0d32041bf44031c20e6a3e4a600b37cae9` |
 | `model.safetensors` (inside archive, verified automatically on load) | `121.87 MiB` (`127,791,844 B`) | `95d2430ae786fd0c6c6ff08f2fdd82f24a9822ae5e411fc1e909ab1835729db2` |
 
 ## Model artifact adapters

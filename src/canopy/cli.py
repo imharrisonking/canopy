@@ -433,11 +433,16 @@ def _export_bundle(args: argparse.Namespace) -> int:
             model_card_path=args.model_card,
             notice_paths=tuple(args.notice_file or ()),
         )
+        explicit_members = [exported.weights_path, exported.config_path]
+        if exported.model_card_path is not None:
+            explicit_members.append(exported.model_card_path)
+        explicit_members.extend(exported.notice_paths)
         packaged = (
             package_bundle_archive(
                 exported.bundle_dir,
                 args.archive,
                 checksum_path=args.checksum_file,
+                include_files=explicit_members,
             )
             if args.archive is not None
             else None

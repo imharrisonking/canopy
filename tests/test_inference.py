@@ -727,6 +727,64 @@ def test_export_bundle_with_model_card_notices_and_deterministic_archive(
     with pytest.raises(InferenceError, match="must not lie inside bundle directory"):
         package_bundle_archive(bundle_dir, bundle_dir / "nested.tar.gz")
 
+    # Equal --archive and --checksum-file must fail before overwriting the archive.
+    same_output = tmp_path / "same.tar.gz"
+    with pytest.raises(InferenceError, match="must differ from archive path"):
+        package_bundle_archive(bundle_dir, same_output, checksum_path=same_output)
+    assert not same_output.exists()
+
+    # Exporting into the training run directory must be rejected.
+    with pytest.raises(InferenceError, match="training run directory"):
+        export_inference_bundle(run_dir, run_dir)
+
+    # Hidden notice files must be rejected upfront rather than silently dropped.
+    hidden_notice = tmp_path / ".LICENSE"
+    hidden_notice.write_text("hidden\n", encoding="utf-8")
+    with pytest.raises(InferenceError, match="must not be hidden"):
+        export_inference_bundle(
+            run_dir,
+            tmp_path / "bundle-hidden-notice",
+            notice_paths=(hidden_notice,),
+        )
+
+    # Re-exporting into a reused directory with --archive must only archive explicit exports.
+    reused_dir = tmp_path / "reused-bundle"
+    reused_dir.mkdir()
+    (reused_dir / "stale-old-file.txt").write_text("stale\n", encoding="utf-8")
+    reused_archive = tmp_path / "reused-out" / "reused.tar.gz"
+    reuse_args = parser.parse_args(
+        [
+            "export-bundle",
+            "--run-dir",
+            str(run_dir),
+            "--output-dir",
+            str(reused_dir),
+            "--archive",
+            str(reused_archive),
+        ]
+    )
+    assert reuse_args.handler(reuse_args) == 0
+    with tarfile.open(reused_archive, mode="r:gz") as tar:
+        assert sorted(tar.getnames()) == [
+            "reused-bundle/inference-config.json",
+            "reused-bundle/model.safetensors",
+        ]
+
+    # Standalone package_bundle_archive rejects symlinks and checkpoint files in bundle_dir.
+    secret_file = tmp_path / "outside-secret.txt"
+    secret_file.write_text("private\n", encoding="utf-8")
+    symlink_notice = bundle_dir / "NOTICE.txt"
+    symlink_notice.symlink_to(secret_file)
+    with pytest.raises(InferenceError, match="symbolic link"):
+        package_bundle_archive(bundle_dir, tmp_path / "symlink.tar.gz")
+    symlink_notice.unlink()
+
+    stray_ckpt = bundle_dir / "latest_checkpoint.pt"
+    stray_ckpt.write_bytes(b"ckpt")
+    with pytest.raises(InferenceError, match="unsupported/checkpoint file"):
+        package_bundle_archive(bundle_dir, tmp_path / "ckpt.tar.gz")
+    stray_ckpt.unlink()
+
     reserved_collision = tmp_path / BUNDLE_MODEL_CARD_FILENAME
     reserved_collision.write_text("collision\n", encoding="utf-8")
     with pytest.raises(InferenceError, match="conflicts with a reserved bundle file"):

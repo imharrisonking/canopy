@@ -52,7 +52,7 @@ All inference settings are recorded in `inference-config.json` and loaded automa
 | **Total** | Per-AOI UTM | **10,592** | **7,469 / 1,590 / 1,533** | **494 / 106 / 106** | — |
 
 - **Training run:** `20261228T150255.276747Z-spacenet2-convnext-tiny-unet-all4-bce-dice`
-  - **Config:** [`configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml)
+  - **Config:** [`configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](https://github.com/imharrisonking/canopy/blob/main/configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml)
   - **Git commit:** `9beb57fe0ccb01e4aefd639cdb99bf29dba00082`
   - **Initialization:** `torchvision` `ConvNeXt_Tiny_Weights.IMAGENET1K_V1`
   - **Optimization:** 30 epochs, AdamW (`lr = 2e-4`, `weight_decay = 1e-2`, cosine decay with 2-epoch warmup), `batch_size = 4`, BF16 AMP, `channels_last`, `seed = 42`, geometric flip/90°-rotation augmentation (train split only)
@@ -71,7 +71,7 @@ Checkpoint selection (epoch 30) and probability threshold selection (`0.10`–`0
 
 ### Held-Out Test Results (1,533 tiles, evaluated once after freezing)
 
-All pixel metrics are micro-aggregated over observed (non-nodata) pixels in snapshot `3dca3c79267c` (comparison run `comparisons/issue42-all4-test-comparison`, commit `6877858`). See [Model comparison](MODEL_COMPARISON.md) for side-by-side galleries and six-architecture baselines.
+All pixel metrics are micro-aggregated over observed (non-nodata) pixels in snapshot `3dca3c79267c` (comparison run `comparisons/issue42-all4-test-comparison`, commit `6877858`). See [Model comparison](https://github.com/imharrisonking/canopy/blob/main/docs/MODEL_COMPARISON.md) for side-by-side galleries and six-architecture baselines.
 
 | Held-Out Test AOI | Tiles | Test IoU @ `0.45` | Test Dice @ `0.45` | Precision @ `0.45` | Recall @ `0.45` | Test IoU @ `0.50` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -100,14 +100,14 @@ Measured in FP32 (`batch_size = 1`, `650 × 650` SpaceNet 2 tiles):
 
 ## Intended Use and Out-of-Scope Use
 
-- **Intended use:** Local, offline generation of georeferenced building-footprint masks (`mask.tif`) and RFC 7946 polygons (`footprints.geojson`) from high-resolution (~0.3 m/px) RGB satellite GeoTIFFs for geospatial exploration, methodology benchmarks, and indicative area-based rooftop solar PV screening ([Solar PV screening](core/SOLAR_PV.md)).
+- **Intended use:** Local, offline generation of georeferenced building-footprint masks (`mask.tif`) and RFC 7946 polygons (`footprints.geojson`) from high-resolution (~0.3 m/px) RGB satellite GeoTIFFs for geospatial exploration, methodology benchmarks, and indicative area-based rooftop solar PV screening ([Solar PV screening](https://github.com/imharrisonking/canopy/blob/main/docs/core/SOLAR_PV.md)).
 - **Out-of-scope use:** Not validated for legal cadastre or parcel-boundary determination, property taxation, structural engineering, emergency-response life-safety decisions, surveillance, or uncalibrated imagery from substantially coarser sensors.
 
 ## Compatibility and Usage
 
 - **Compatible Canopy versions:** `canopy-geo >= 0.7.0` with the optional `inference` extra (`safetensors>=0.5`, `torch>=2.15`, `torchvision>=0.24`, `transformers>=5.0`, plus core `rasterio`, `numpy`, `matplotlib`).
 - **Offline operation:** No AWS account, Modal credentials, or internet access is required at inference time. Checksum validation against `weights_sha256` runs automatically on every load.
-- **Download and run instructions:** See [Local inference](INFERENCE.md#published-model-bundle) and the [root README](../README.md#local-tiled-geotiff-inference).
+- **Download and run instructions:** See [Local inference](https://github.com/imharrisonking/canopy/blob/main/docs/INFERENCE.md#published-model-bundle) and the [Canopy README](https://github.com/imharrisonking/canopy/blob/main/README.md#local-tiled-geotiff-inference).
 
 ## Licensing, Attribution, and Redistribution Terms
 
@@ -120,5 +120,5 @@ This release separates the Canopy software license from the trained weights bund
 3. **Pretrained encoder initialization (`BSD-3-Clause` + ImageNet-1K provenance):**
    - Fine-tuned from `torchvision`'s `ConvNeXt_Tiny_Weights.IMAGENET1K_V1` weights, distributed by the PyTorch / TorchVision contributors under the **BSD-3-Clause** license (ConvNeXt architecture originally published under the MIT License by Meta Platforms, Inc.).
    - Those upstream weights were pretrained on ImageNet-1K; users redistributing or deploying derived weights in commercial settings should note ImageNet-1K's upstream dataset terms alongside TorchVision's BSD-3-Clause redistribution license.
-4. **Canopy source code (`MIT`):** Canopy's codebase in this repository remains licensed under the [MIT License](../LICENSE).
-5. **Example imagery redistribution:** No satellite imagery is packaged inside the model bundle archive. To verify local inference offline, Canopy's repository includes a small attributed 4-tile Paris smoke fixture (`tests/fixtures/spacenet2/paris-tiny/smoke-data.zip`) under CC BY-SA 4.0 with full source URLs and SHA-256 checksums documented in [`tests/fixtures/spacenet2/paris-tiny/README.md`](../tests/fixtures/spacenet2/paris-tiny/README.md).
+4. **Canopy source code (`MIT`):** Canopy's codebase in this repository remains licensed under the [MIT License](https://github.com/imharrisonking/canopy/blob/main/LICENSE).
+5. **Example imagery redistribution:** No satellite imagery is packaged inside the model bundle archive. To verify local inference offline, Canopy's repository includes a small attributed 4-tile Paris smoke fixture (`tests/fixtures/spacenet2/paris-tiny/smoke-data.zip`) under CC BY-SA 4.0 with full source URLs and SHA-256 checksums documented in [`tests/fixtures/spacenet2/paris-tiny/README.md`](https://github.com/imharrisonking/canopy/blob/main/tests/fixtures/spacenet2/paris-tiny/README.md).
