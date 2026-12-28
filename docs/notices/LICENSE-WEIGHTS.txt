@@ -1,0 +1,23 @@
+Canopy Model Bundle License — Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+
+Copyright (c) 2026 Harrison King
+
+The trained model weights (`model.safetensors`) and accompanying model metadata
+in this bundle (`canopy-convnext-tiny-unet-spacenet2-all4-v1`) are licensed under
+the Creative Commons Attribution-ShareAlike 4.0 International License
+(SPDX-License-Identifier: CC-BY-SA-4.0).
+
+Full license text:
+https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Summary of terms:
+- Attribution: You must give appropriate credit to Canopy, SpaceNet Partners
+  (Van Etten, Lindenbaum, & Bacastow, 2018), and PyTorch/TorchVision as listed in
+  THIRD_PARTY_NOTICES.md, provide a link to the license, and indicate if changes
+  were made.
+- ShareAlike: If you remix, transform, or build upon these weights, you must
+  distribute your contributions under the same CC BY-SA 4.0 license.
+- No warranties: This bundle is provided "as is", without warranty of any kind.
+
+Note: Canopy's Python source code is licensed separately under the MIT License
+(https://github.com/imharrisonking/canopy/blob/main/LICENSE).

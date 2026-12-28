@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
+import shutil
+import tarfile
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -15,7 +18,9 @@ from safetensors.torch import save_file as save_safetensors
 from torch import nn
 
 from canopy.inference.config import (
+    BUNDLE_CHECKSUMS_FILENAME,
     BUNDLE_CONFIG_FILENAME,
+    BUNDLE_MODEL_CARD_FILENAME,
     BUNDLE_WEIGHTS_FILENAME,
     DEFAULT_BAND_ORDER,
     DEFAULT_MIN_AREA_M2,
@@ -70,6 +75,8 @@ class ExportedBundle:
         weights_sha256: Hex SHA-256 digest of ``weights_path``.
         settings: Validated inference settings recorded in the bundle.
         provenance: Provenance metadata recorded in the bundle.
+        model_card_path: Optional copied ``MODEL_CARD.md`` inside ``bundle_dir``.
+        notice_paths: Copied license or third-party notice files inside ``bundle_dir``.
     """
 
     bundle_dir: Path
@@ -78,6 +85,27 @@ class ExportedBundle:
     weights_sha256: str
     settings: InferenceSettings
     provenance: ArtifactProvenance
+    model_card_path: Path | None = None
+    notice_paths: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class PackagedReleaseBundle:
+    """Deterministic archive and checksum file packaged from an inference bundle.
+
+    Attributes:
+        archive_path: Path to the written ``.tar.gz`` release archive.
+        checksum_path: Path to the written SHA-256 checksum file.
+        archive_sha256: Lowercase hex SHA-256 digest of ``archive_path``.
+        bundle_dir: Source bundle directory packaged into the archive.
+        members: Archive member paths relative to the tar root.
+    """
+
+    archive_path: Path
+    checksum_path: Path
+    archive_sha256: str
+    bundle_dir: Path
+    members: tuple[str, ...]
 
 
 class InferenceArtifactAdapter(Protocol):
@@ -377,6 +405,8 @@ def export_inference_bundle(
     tile_size: int = DEFAULT_TILE_SIZE,
     overlap: int = DEFAULT_OVERLAP,
     min_area_m2: float = DEFAULT_MIN_AREA_M2,
+    model_card_path: Path | None = None,
+    notice_paths: Sequence[Path] = (),
 ) -> ExportedBundle:
     """Export a Canopy training run into a portable weights-only ``safetensors`` bundle.
 
@@ -388,14 +418,22 @@ def export_inference_bundle(
         tile_size: Default inference window size recorded in the bundle.
         overlap: Default inference window overlap recorded in the bundle.
         min_area_m2: Default minimum polygon area recorded in the bundle.
+        model_card_path: Optional Markdown model card copied into the bundle as
+            ``MODEL_CARD.md``.
+        notice_paths: Optional license or attribution files copied into the bundle
+            root under their original filenames.
 
     Returns:
         Paths, checksum, settings, and provenance of the exported bundle.
 
     Raises:
-        FileNotFoundError: If ``run_dir`` does not exist.
-        InferenceError: If the source run is invalid or settings fail validation.
+        FileNotFoundError: If ``run_dir`` or an auxiliary file does not exist.
+        InferenceError: If the source run is invalid, settings fail validation,
+            or notice filenames collide with reserved bundle files.
     """
+    resolved_model_card = _resolve_regular_file(model_card_path, label="Model card")
+    resolved_notices = _validate_notice_files(notice_paths)
+
     loaded = TrainingRunArtifactAdapter().load(run_dir, device=torch.device("cpu"))
     exported_settings = replace(
         loaded.settings,
@@ -431,6 +469,17 @@ def export_inference_bundle(
         exported_settings, exported_provenance
     )
     write_json_atomically(bundle_payload, config_path)
+
+    copied_model_card: Path | None = None
+    if resolved_model_card is not None:
+        copied_model_card = _copy_file_atomically(
+            resolved_model_card, bundle_dir / BUNDLE_MODEL_CARD_FILENAME
+        )
+    copied_notices = tuple(
+        _copy_file_atomically(notice, bundle_dir / notice.name)
+        for notice in resolved_notices
+    )
+
     return ExportedBundle(
         bundle_dir=bundle_dir,
         weights_path=weights_path,
@@ -438,7 +487,179 @@ def export_inference_bundle(
         weights_sha256=weights_sha256,
         settings=exported_settings,
         provenance=exported_provenance,
+        model_card_path=copied_model_card,
+        notice_paths=copied_notices,
     )
+
+
+def package_bundle_archive(
+    bundle_dir: Path,
+    archive_path: Path,
+    *,
+    checksum_path: Path | None = None,
+) -> PackagedReleaseBundle:
+    """Package a validated portable bundle into a deterministic ``.tar.gz`` and checksum file.
+
+    Args:
+        bundle_dir: Portable bundle directory containing ``inference-config.json``
+            and ``model.safetensors`` (plus optional model card and notices).
+        archive_path: Destination ``.tar.gz`` archive path.
+        checksum_path: Optional destination SHA-256 checksum file path. Defaults
+            to ``SHA256SUMS.txt`` beside ``archive_path``.
+
+    Returns:
+        Paths, SHA-256 digest, and member list of the packaged release archive.
+
+    Raises:
+        FileNotFoundError: If ``bundle_dir`` does not exist.
+        InferenceError: If ``bundle_dir`` fails bundle or checksum validation,
+            ``archive_path`` does not end with ``.tar.gz``, or an output path
+            lies inside ``bundle_dir``.
+    """
+    resolved_bundle = bundle_dir.resolve(strict=True)
+    if not resolved_bundle.is_dir():
+        raise InferenceError(f"Bundle path is not a directory: {resolved_bundle}")
+
+    config_path = resolved_bundle / BUNDLE_CONFIG_FILENAME
+    if not config_path.is_file():
+        raise InferenceError(
+            f"Inference bundle {resolved_bundle} is missing {BUNDLE_CONFIG_FILENAME}"
+        )
+    raw_config: object = json.loads(config_path.read_text(encoding="utf-8"))
+    _, metadata = parse_bundle_config(raw_config, source_path=config_path)
+    weights_file = str(metadata["weights_file"])
+    weights_path = (resolved_bundle / weights_file).resolve()
+    if not weights_path.is_file() or not weights_path.is_relative_to(resolved_bundle):
+        raise InferenceError(
+            f"Inference bundle {resolved_bundle} is missing weights file {weights_file!r}"
+        )
+    actual_weights_sha256 = sha256_file(weights_path)
+    expected_weights_sha256 = metadata.get("weights_sha256")
+    if (
+        isinstance(expected_weights_sha256, str)
+        and expected_weights_sha256 != actual_weights_sha256
+    ):
+        raise InferenceError(
+            f"Weights checksum mismatch for {weights_path}: expected "
+            f"{expected_weights_sha256}, computed {actual_weights_sha256}"
+        )
+
+    resolved_archive = archive_path.resolve()
+    if not resolved_archive.name.endswith(".tar.gz"):
+        raise InferenceError(
+            f"Release bundle archive must end with '.tar.gz': {resolved_archive}"
+        )
+    resolved_checksum = (
+        (resolved_archive.parent / BUNDLE_CHECKSUMS_FILENAME)
+        if checksum_path is None
+        else checksum_path.resolve()
+    )
+    if resolved_archive.is_relative_to(resolved_bundle):
+        raise InferenceError(
+            f"Archive path {resolved_archive} must not lie inside bundle directory "
+            f"{resolved_bundle}"
+        )
+    if resolved_checksum.is_relative_to(resolved_bundle):
+        raise InferenceError(
+            f"Checksum path {resolved_checksum} must not lie inside bundle directory "
+            f"{resolved_bundle}"
+        )
+
+    bundle_files = sorted(
+        (
+            path
+            for path in resolved_bundle.rglob("*")
+            if path.is_file()
+            and not path.name.endswith(".tmp")
+            and not any(
+                part.startswith(".") for part in path.relative_to(resolved_bundle).parts
+            )
+        ),
+        key=lambda path: path.relative_to(resolved_bundle).as_posix(),
+    )
+
+    resolved_archive.parent.mkdir(parents=True, exist_ok=True)
+    resolved_checksum.parent.mkdir(parents=True, exist_ok=True)
+    root_name = resolved_bundle.name
+    temp_archive = resolved_archive.with_name(resolved_archive.name + ".tmp")
+    members: list[str] = []
+    with (
+        temp_archive.open("wb") as raw_out,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, mtime=0) as gz_out,
+        tarfile.open(fileobj=gz_out, mode="w") as archive,
+    ):
+        for source_file in bundle_files:
+            rel_posix = source_file.relative_to(resolved_bundle).as_posix()
+            arcname = f"{root_name}/{rel_posix}"
+            info = tarfile.TarInfo(name=arcname)
+            info.size = source_file.stat().st_size
+            info.mtime = 0
+            info.mode = 0o644
+            info.uid = 0
+            info.gid = 0
+            info.uname = ""
+            info.gname = ""
+            with source_file.open("rb") as stream:
+                archive.addfile(info, stream)
+            members.append(arcname)
+    os.replace(temp_archive, resolved_archive)
+
+    archive_sha256 = sha256_file(resolved_archive)
+    temp_checksum = resolved_checksum.with_name(resolved_checksum.name + ".tmp")
+    temp_checksum.write_text(
+        f"{archive_sha256}  {resolved_archive.name}\n", encoding="utf-8"
+    )
+    os.replace(temp_checksum, resolved_checksum)
+
+    return PackagedReleaseBundle(
+        archive_path=resolved_archive,
+        checksum_path=resolved_checksum,
+        archive_sha256=archive_sha256,
+        bundle_dir=resolved_bundle,
+        members=tuple(members),
+    )
+
+
+def _resolve_regular_file(path: Path | None, *, label: str) -> Path | None:
+    if path is None:
+        return None
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file():
+        raise InferenceError(f"{label} path is not a regular file: {resolved}")
+    return resolved
+
+
+def _validate_notice_files(notice_paths: Sequence[Path]) -> tuple[Path, ...]:
+    reserved = {
+        BUNDLE_WEIGHTS_FILENAME,
+        BUNDLE_CONFIG_FILENAME,
+        BUNDLE_MODEL_CARD_FILENAME,
+    }
+    seen: set[str] = set()
+    resolved_files: list[Path] = []
+    for raw_path in notice_paths:
+        resolved = raw_path.resolve(strict=True)
+        if not resolved.is_file():
+            raise InferenceError(f"Notice path is not a regular file: {resolved}")
+        if resolved.name in reserved:
+            raise InferenceError(
+                f"Notice filename {resolved.name!r} conflicts with a reserved bundle file"
+            )
+        if resolved.name in seen:
+            raise InferenceError(f"Duplicate notice filename: {resolved.name!r}")
+        seen.add(resolved.name)
+        resolved_files.append(resolved)
+    return tuple(resolved_files)
+
+
+def _copy_file_atomically(source: Path, destination: Path) -> Path:
+    resolved_dest = destination.resolve()
+    if source == resolved_dest:
+        return resolved_dest
+    temp_path = resolved_dest.with_name(resolved_dest.name + ".tmp")
+    shutil.copyfile(source, temp_path)
+    os.replace(temp_path, resolved_dest)
+    return resolved_dest
 
 
 def _read_optional_json_dict(path: Path) -> dict[str, object]:

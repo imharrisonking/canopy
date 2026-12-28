@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import json
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -22,9 +23,12 @@ from canopy.inference.adapters import (
     TrainingRunArtifactAdapter,
     export_inference_bundle,
     load_inference_artifact,
+    package_bundle_archive,
 )
 from canopy.inference.config import (
+    BUNDLE_CHECKSUMS_FILENAME,
     BUNDLE_CONFIG_FILENAME,
+    BUNDLE_MODEL_CARD_FILENAME,
     BUNDLE_WEIGHTS_FILENAME,
     MASK_BUILDING_VALUE,
     MASK_NODATA_VALUE,
@@ -32,6 +36,7 @@ from canopy.inference.config import (
     ArtifactProvenance,
     InferenceError,
     InferenceSettings,
+    sha256_file,
     validate_inference_settings,
 )
 from canopy.inference.predictor import FootprintPredictor, predict_geotiff
@@ -613,3 +618,131 @@ def test_web_mercator_area_uses_local_utm_and_rerun_clears_stale_probabilities(
             adapters=(adapter,),
         )
     assert colliding_input.is_file()
+
+
+def test_export_bundle_with_model_card_notices_and_deterministic_archive(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify release bundle packaging, determinism, checksums, and error guards."""
+    run_dir = _create_fake_training_run(
+        tmp_path / "runs" / "20261228T000000Z-release-smoke",
+        base_channels=4,
+    )
+    model_card = tmp_path / "source-card.md"
+    model_card.write_text("# Model Card\nTest card.\n", encoding="utf-8")
+    license_file = tmp_path / "LICENSE-WEIGHTS.txt"
+    license_file.write_text("CC BY-SA 4.0\n", encoding="utf-8")
+    notices_file = tmp_path / "THIRD_PARTY_NOTICES.md"
+    notices_file.write_text("SpaceNet 2 & torchvision notices.\n", encoding="utf-8")
+
+    bundle_dir = tmp_path / "canopy-test-bundle-v1"
+    archive_path = tmp_path / "release" / "canopy-test-bundle-v1.tar.gz"
+    parser = build_parser()
+    args = parser.parse_args(
+        [
+            "export-bundle",
+            "--run-dir",
+            str(run_dir),
+            "--output-dir",
+            str(bundle_dir),
+            "--threshold",
+            "0.45",
+            "--model-card",
+            str(model_card),
+            "--notice-file",
+            str(license_file),
+            "--notice-file",
+            str(notices_file),
+            "--archive",
+            str(archive_path),
+        ]
+    )
+    assert args.handler(args) == 0
+    stdout = capsys.readouterr().out
+    assert "Model card:" in stdout
+    assert "Archive:" in stdout
+    assert "Checksums:" in stdout
+
+    assert (bundle_dir / BUNDLE_MODEL_CARD_FILENAME).read_text(
+        encoding="utf-8"
+    ) == "# Model Card\nTest card.\n"
+    assert (bundle_dir / "LICENSE-WEIGHTS.txt").is_file()
+    assert (bundle_dir / "THIRD_PARTY_NOTICES.md").is_file()
+    assert archive_path.is_file()
+
+    checksum_path = archive_path.parent / BUNDLE_CHECKSUMS_FILENAME
+    assert checksum_path.is_file()
+    expected_digest = sha256_file(archive_path)
+    assert (
+        checksum_path.read_text(encoding="utf-8")
+        == f"{expected_digest}  {archive_path.name}\n"
+    )
+
+    # Re-packaging identical contents produces a byte-identical archive.
+    second_archive = tmp_path / "release-repeat" / "canopy-test-bundle-v1.tar.gz"
+    second_packaged = package_bundle_archive(bundle_dir, second_archive)
+    assert second_packaged.archive_sha256 == expected_digest
+    assert second_packaged.members == (
+        "canopy-test-bundle-v1/LICENSE-WEIGHTS.txt",
+        "canopy-test-bundle-v1/MODEL_CARD.md",
+        "canopy-test-bundle-v1/THIRD_PARTY_NOTICES.md",
+        "canopy-test-bundle-v1/inference-config.json",
+        "canopy-test-bundle-v1/model.safetensors",
+    )
+
+    # Extracting the archive into a clean directory loads cleanly with exact parity.
+    extracted_root = tmp_path / "clean-extract"
+    with tarfile.open(archive_path, mode="r:gz") as tar:
+        tar.extractall(extracted_root, filter="data")
+    extracted_bundle = extracted_root / "canopy-test-bundle-v1"
+    from_run = load_inference_artifact(run_dir, device=torch.device("cpu"))
+    from_extracted = load_inference_artifact(
+        extracted_bundle, device=torch.device("cpu")
+    )
+    assert from_extracted.settings.threshold == pytest.approx(0.45)
+    sample = torch.rand(1, 3, 32, 32)
+    with torch.inference_mode():
+        assert torch.allclose(
+            from_run.model(sample), from_extracted.model(sample), atol=1e-6
+        )
+
+    # Validation guards: --checksum-file requires --archive, bad extension, nested output, collisions, corrupt weights.
+    bad_cli = parser.parse_args(
+        [
+            "export-bundle",
+            "--run-dir",
+            str(run_dir),
+            "--output-dir",
+            str(tmp_path / "bundle-no-archive"),
+            "--checksum-file",
+            str(tmp_path / "SHA256SUMS.txt"),
+        ]
+    )
+    assert bad_cli.handler(bad_cli) == 2
+    assert "--checksum-file requires --archive" in capsys.readouterr().err
+
+    with pytest.raises(InferenceError, match=r"\.tar\.gz"):
+        package_bundle_archive(bundle_dir, tmp_path / "bundle.zip")
+
+    with pytest.raises(InferenceError, match="must not lie inside bundle directory"):
+        package_bundle_archive(bundle_dir, bundle_dir / "nested.tar.gz")
+
+    reserved_collision = tmp_path / BUNDLE_MODEL_CARD_FILENAME
+    reserved_collision.write_text("collision\n", encoding="utf-8")
+    with pytest.raises(InferenceError, match="conflicts with a reserved bundle file"):
+        export_inference_bundle(
+            run_dir,
+            tmp_path / "bundle-collision",
+            notice_paths=(reserved_collision,),
+        )
+
+    with pytest.raises(InferenceError, match="Duplicate notice filename"):
+        export_inference_bundle(
+            run_dir,
+            tmp_path / "bundle-dup",
+            notice_paths=(license_file, license_file),
+        )
+
+    (bundle_dir / BUNDLE_WEIGHTS_FILENAME).write_bytes(b"corrupted")
+    with pytest.raises(InferenceError, match="checksum mismatch"):
+        package_bundle_archive(bundle_dir, tmp_path / "corrupt.tar.gz")

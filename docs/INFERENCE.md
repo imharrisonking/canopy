@@ -14,6 +14,50 @@ without Modal or notebook tools):
 uv sync --locked --extra inference
 ```
 
+## Published model bundle
+
+The reviewed 4-AOI `ConvNeXt-Tiny U-Net (BCE+Dice)` building-footprint model
+(`0.8003` held-out 4-AOI test IoU across Vegas, Paris, Shanghai, and Khartoum;
+`0.7330` on Paris; `threshold = 0.45`; `canopy-geo >= 0.7.0`; `CC-BY-SA-4.0`
+weights bundle) is published as an asset of the
+[`v0.7.0` GitHub Release](https://github.com/imharrisonking/canopy/releases/tag/v0.7.0).
+Full provenance, per-city metrics, failure modes, and third-party licensing are
+documented in the [Model card](MODEL_CARD.md) (also included as `MODEL_CARD.md`
+inside the archive).
+
+Download, verify the SHA-256 checksum, extract, and run offline CPU inference
+on the committed SpaceNet 2 Paris smoke tile with no AWS account or cloud
+credentials:
+
+```sh
+# 1. Download the reviewed bundle archive and checksum file from Release v0.7.0
+mkdir -p models
+curl -fL -o models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz
+curl -fL -o models/SHA256SUMS.txt \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/SHA256SUMS.txt
+
+# 2. Verify archive integrity (expected: f9f1d049a7988d959086a202e61934c6bf4ceaad61654f108a43a333711d2b0e)
+(cd models && sha256sum -c SHA256SUMS.txt)   # macOS: shasum -a 256 -c SHA256SUMS.txt
+
+# 3. Extract the portable bundle (model.safetensors, inference-config.json, MODEL_CARD.md, notices)
+tar -xzf models/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz -C models
+
+# 4. Extract the attributed Paris smoke fixture and run local CPU inference
+uv run --locked python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/canopy-convnext-tiny-unet-spacenet2-all4-v1 \
+  --output-dir runs/infer-paris-img1648 \
+  --device cpu \
+  --min-area-m2 10
+```
+
+| Release asset (`v0.7.0`) | Size | SHA-256 |
+| --- | ---: | --- |
+| `canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz` | `113.06 MiB` (`118,549,488 B`) | `f9f1d049a7988d959086a202e61934c6bf4ceaad61654f108a43a333711d2b0e` |
+| `model.safetensors` (inside archive, verified automatically on load) | `121.87 MiB` (`127,791,844 B`) | `95d2430ae786fd0c6c6ff08f2fdd82f24a9822ae5e411fc1e909ab1835729db2` |
+
 ## Model artifact adapters
 
 Inference loads models through the `InferenceArtifactAdapter` protocol in
@@ -34,12 +78,19 @@ Inference loads models through the `InferenceArtifactAdapter` protocol in
    a direct path to `best_model.pt` inside that folder. Optimizer-bearing
    resume checkpoints (`latest_checkpoint.pt`) are rejected explicitly.
 
-Convert any completed training run into a portable `safetensors` bundle:
+Convert any completed training run into a portable `safetensors` bundle
+(optionally copying a model card and notice files and packaging a deterministic
+`.tar.gz` + `SHA256SUMS.txt` release archive):
 
 ```sh
 uv run --locked --extra inference canopy export-bundle \
   --run-dir runs/<run-id> \
-  --output-dir models/paris-unet-baseline
+  --output-dir models/canopy-convnext-tiny-unet-spacenet2-all4-v1 \
+  --threshold 0.45 \
+  --model-card docs/MODEL_CARD.md \
+  --notice-file docs/notices/LICENSE-WEIGHTS.txt \
+  --notice-file docs/notices/THIRD_PARTY_NOTICES.md \
+  --archive models/release/canopy-convnext-tiny-unet-spacenet2-all4-v1.tar.gz
 ```
 
 ## Input, tiling, nodata, and CRS conventions
@@ -50,7 +101,7 @@ uv run --locked --extra inference canopy export-bundle \
 | **Normalization** | Pixel values are cast to `float32`, nodata pixels are zeroed prior to scaling, and observed pixels are divided by `image_scale` (`2047.0` for 11-bit SpaceNet 2 `PS-RGB`). Override explicitly with `--image-scale` when needed; no silent auto-scaling is performed. |
 | **Input resolution & memory** | The Paris baseline was trained on `650 × 650` SpaceNet 2 `PS-RGB` tiles (~0.3 m/px). Sliding windows bound model activation and GPU memory, but full-raster float32 probability/weight accumulators and masks stay in host RAM (~14 bytes/pixel across accumulators and masks, so a `10,000 × 10,000` mosaic needs ~1.4 GiB and `30,000 × 30,000` needs >12 GiB even on CUDA). Inputs smaller than 16 px are edge-padded and cropped back to exact dimensions. On CPU, rasters over `4,000,000` pixels require `>= 4 GiB` available RAM unless `--allow-heavy-local` is passed. |
 | **Tiling & overlap blending** | Sliding windows of `tile_size × tile_size` (default `650`) with `overlap` pixels (default `64`) anchor the final window to the raster edge. Internal overlap seams use a 2D raised-cosine blend window while outer raster borders keep weight `1.0`, eliminating hard seam discontinuities across window boundaries. |
-| **Threshold** | Foreground probability threshold defaults to the artifact's saved validation threshold (`0.5` for the Paris baseline), overridable via `--threshold`. |
+| **Threshold** | Foreground probability threshold defaults to the artifact's saved validation threshold (`0.45` for the published 4-AOI `ConvNeXt-Tiny` bundle; `0.5` for the Paris baseline), overridable via `--threshold`. |
 | **Nodata** | Pixels where `rasterio` `dataset_mask() == 0` are preserved as `255` in `mask.tif` (`0` background, `1` building, `255` nodata) and `NaN` in optional `probabilities.tif`. |
 | **Output CRS & vectors** | `mask.tif` (uint8, DEFLATE) and optional `probabilities.tif` (float32, DEFLATE) stay on the **exact input CRS, affine transform, and grid**. `footprints.geojson` is written in RFC 7946 **`EPSG:4326`** with per-polygon `area_m2` always measured in the **local UTM zone** (avoiding Web Mercator `EPSG:3857` area distortion), plus `mean_probability` and `pixel_count`. |
 | **Area noise filtering** | `--min-area-m2` filters small polygons out of `footprints.geojson` while keeping `mask.tif` pixel-exact. |
