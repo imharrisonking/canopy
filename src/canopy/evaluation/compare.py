@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Literal, NotRequired, TypedDict, cast
 
 import numpy as np
 import torch
@@ -119,6 +119,7 @@ class CandidateComparisonSummary(TypedDict):
     experiment: str
     run_id: str
     checkpoint: str
+    training_snapshot_id: NotRequired[str]
     best_epoch: int | None
     git_revision: str
     model: dict[str, object]
@@ -126,6 +127,7 @@ class CandidateComparisonSummary(TypedDict):
     threshold: float
     threshold_source: str
     metrics: dict[str, float | int]
+    metrics_by_aoi: NotRequired[dict[str, dict[str, float | int]]]
     inference_benchmark: InferenceLatencyReport
 
 
@@ -440,6 +442,35 @@ def render_comparison_markdown(report: dict[str, object]) -> str:
             f"{float(metrics['recall']):.4f} | {float(metrics['loss']):.4f} | "
             f"{bench['median_ms_per_tile']:.2f} | {bench['peak_allocated_mib']:.1f} |"
         )
+    if bool(report.get("allow_cross_snapshot")):
+        lines.insert(
+            5,
+            "- **Cross-snapshot comparison:** enabled (`--allow-cross-snapshot`; training snapshots may differ from evaluated split)",
+        )
+    all_aois = sorted(
+        {aoi for item in candidates for aoi in item.get("metrics_by_aoi", {})}
+    )
+    if len(all_aois) > 1:
+        lines.extend(
+            [
+                "",
+                "## Per-AOI Breakdown",
+                "",
+                "| Model | AOI | Tiles | IoU | Dice | Precision | Recall |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+            ]
+        )
+        for item in candidates:
+            by_aoi = item.get("metrics_by_aoi", {})
+            for aoi in all_aois:
+                if aoi not in by_aoi:
+                    continue
+                aoi_m = by_aoi[aoi]
+                lines.append(
+                    f"| {item['label']} | `{aoi}` | {int(aoi_m['sample_count'])} | "
+                    f"**{float(aoi_m['iou']):.4f}** | {float(aoi_m['dice']):.4f} | "
+                    f"{float(aoi_m['precision']):.4f} | {float(aoi_m['recall']):.4f} |"
+                )
     disagreements = cast(list[dict[str, str]], report.get("disagreement_tiles", []))
     if disagreements:
         lines.extend(["", "## Surfaced Disagreement & Failure Tiles", ""])
@@ -457,6 +488,7 @@ def _evaluate_candidate_split(
     threshold: float,
 ) -> tuple[
     dict[str, float | int],
+    dict[str, dict[str, float | int]],
     dict[str, TileScoreRecord],
     list[TileScoreRecord],
     dict[str, int],
@@ -477,8 +509,13 @@ def _evaluate_candidate_split(
         shuffle=False,
         pin_memory=device.type == "cuda",
     )
+    loss_spec = loss_spec_from_config(config["training"])
     split_counts = BinaryCounts()
-    loss_accumulator = LossAccumulator(loss_spec_from_config(config["training"]))
+    loss_accumulator = LossAccumulator(loss_spec)
+    aoi_by_tile_id = dataset.aoi_by_tile_id
+    aoi_counts: dict[str, BinaryCounts] = {}
+    aoi_losses: dict[str, LossAccumulator] = {}
+    aoi_sample_counts: dict[str, int] = {}
     tile_scores: dict[str, TileScoreRecord] = {}
     ordered_scores: list[TileScoreRecord] = []
 
@@ -491,13 +528,27 @@ def _evaluate_candidate_split(
             loss_accumulator.update(logits, targets, valid)
             split_counts.update(logits, targets, valid, threshold=threshold)
             for idx, tile_id in enumerate(tile_ids):
+                tile_logits = logits[idx : idx + 1]
+                tile_targets = targets[idx : idx + 1]
+                tile_valid = valid[idx : idx + 1]
                 tile_counter = BinaryCounts()
                 tile_counter.update(
-                    logits[idx : idx + 1],
-                    targets[idx : idx + 1],
-                    valid[idx : idx + 1],
+                    tile_logits,
+                    tile_targets,
+                    tile_valid,
                     threshold=threshold,
                 )
+                aoi = aoi_by_tile_id.get(tile_id)
+                if aoi is not None:
+                    if aoi not in aoi_counts:
+                        aoi_counts[aoi] = BinaryCounts()
+                        aoi_losses[aoi] = LossAccumulator(loss_spec)
+                        aoi_sample_counts[aoi] = 0
+                    aoi_counts[aoi].true_positive += tile_counter.true_positive
+                    aoi_counts[aoi].false_positive += tile_counter.false_positive
+                    aoi_counts[aoi].false_negative += tile_counter.false_negative
+                    aoi_losses[aoi].update(tile_logits, tile_targets, tile_valid)
+                    aoi_sample_counts[aoi] += 1
                 tile_metrics = tile_counter.as_metrics()
                 valid_tile = valid[idx, 0] >= 0.5
                 has_fg = bool(torch.any((targets[idx, 0] >= 0.5) & valid_tile).item())
@@ -523,8 +574,18 @@ def _evaluate_candidate_split(
         "sample_count": len(dataset),
         **split_counts.as_metrics(),
     }
+    metrics_by_aoi: dict[str, dict[str, float | int]] = {}
+    for aoi in sorted(aoi_counts):
+        aoi_entry: dict[str, float | int] = {
+            "sample_count": aoi_sample_counts[aoi],
+            **aoi_counts[aoi].as_metrics(),
+        }
+        if aoi_losses[aoi].valid_count > 0:
+            aoi_entry["loss"] = aoi_losses[aoi].mean_loss()
+        metrics_by_aoi[aoi] = aoi_entry
     return (
         metrics,
+        metrics_by_aoi,
         tile_scores,
         ordered_scores,
         {"total": param_counts.total, "trainable": param_counts.trainable},
@@ -545,6 +606,7 @@ def compare_checkpoints(
     inference_warmup_tiles: int = DEFAULT_INFERENCE_BENCHMARK_WARMUP,
     inference_measure_tiles: int = DEFAULT_INFERENCE_BENCHMARK_TILES,
     inference_repeats: int = DEFAULT_INFERENCE_BENCHMARK_REPEATS,
+    allow_cross_snapshot: bool = False,
     allow_heavy_local: bool = False,
 ) -> Path:
     """Evaluate and compare multiple trained models on the exact same frozen split.
@@ -622,10 +684,19 @@ def compare_checkpoints(
         )
         run_snapshot = run_meta.get("dataset_snapshot_id")
         if run_snapshot is not None and str(run_snapshot) != manifest_snapshot_id:
-            raise ValueError(
-                f"Candidate {candidate.label!r} trained on snapshot "
-                f"{str(run_snapshot)[:12]}, which differs from manifest "
-                f"{manifest_snapshot_id[:12]}"
+            if not allow_cross_snapshot:
+                raise ValueError(
+                    f"Candidate {candidate.label!r} trained on snapshot "
+                    f"{str(run_snapshot)[:12]}, which differs from manifest "
+                    f"{manifest_snapshot_id[:12]} (pass --allow-cross-snapshot to "
+                    "explicitly permit cross-snapshot evaluation)"
+                )
+            logger.warning(
+                "Cross-snapshot evaluation enabled: candidate %r trained on %s "
+                "evaluated on manifest %s",
+                candidate.label,
+                str(run_snapshot)[:12],
+                manifest_snapshot_id[:12],
             )
         image_scale = float(config["dataset"]["image_scale"])
         if shared_image_scale is None:
@@ -665,7 +736,7 @@ def compare_checkpoints(
         if not 0.0 <= resolved_threshold <= 1.0:
             raise ValueError(f"Threshold for {candidate.label!r} must be in [0, 1]")
 
-        metrics, tile_scores, ordered_scores, param_count_dict = (
+        metrics, metrics_by_aoi, tile_scores, ordered_scores, param_count_dict = (
             _evaluate_candidate_split(
                 dataset,
                 ckpt_path,
@@ -689,28 +760,28 @@ def compare_checkpoints(
             allow_heavy_local=allow_heavy_local,
         )
 
-        candidate_summaries.append(
-            {
-                "label": candidate.label,
-                "experiment": str(config["experiment"]["name"]),
-                "run_id": str(run_meta.get("run_id", ckpt_path.parent.name)),
-                "checkpoint": str(ckpt_path),
-                "best_epoch": (
-                    int(best_meta["epoch"]) if "epoch" in best_meta else None
-                ),
-                "git_revision": str(run_meta.get("git_revision", "unknown")),
-                "model": dict(config["model"]),
-                "parameter_count": param_count_dict,
-                "threshold": resolved_threshold,
-                "threshold_source": (
-                    "validation-selected"
-                    if candidate.threshold is not None
-                    else "resolved-config.json"
-                ),
-                "metrics": metrics,
-                "inference_benchmark": latency_report,
-            }
-        )
+        summary_entry: CandidateComparisonSummary = {
+            "label": candidate.label,
+            "experiment": str(config["experiment"]["name"]),
+            "run_id": str(run_meta.get("run_id", ckpt_path.parent.name)),
+            "checkpoint": str(ckpt_path),
+            "best_epoch": (int(best_meta["epoch"]) if "epoch" in best_meta else None),
+            "git_revision": str(run_meta.get("git_revision", "unknown")),
+            "model": dict(config["model"]),
+            "parameter_count": param_count_dict,
+            "threshold": resolved_threshold,
+            "threshold_source": (
+                "validation-selected"
+                if candidate.threshold is not None
+                else "resolved-config.json"
+            ),
+            "metrics": metrics,
+            "metrics_by_aoi": metrics_by_aoi,
+            "inference_benchmark": latency_report,
+        }
+        if run_meta.get("dataset_snapshot_id") is not None:
+            summary_entry["training_snapshot_id"] = str(run_meta["dataset_snapshot_id"])
+        candidate_summaries.append(summary_entry)
         per_model_tile_scores[candidate.label] = tile_scores
         if not first_tile_order:
             first_tile_order = ordered_scores
@@ -834,10 +905,12 @@ def compare_checkpoints(
         "git_revision": _git_revision(),
         "split": split,
         "device": str(device),
+        "allow_cross_snapshot": allow_cross_snapshot,
         "dataset": {
             "snapshot_id": dataset.snapshot_id,
             "manifest_path": str(manifest_path),
             "imagery_product": dataset.imagery_product,
+            "aois": list(dataset.aois),
             "split_tiles": len(dataset),
             "split_counts": dataset.split_counts,
             "input_resolution": list(dataset.resolution or ()),

@@ -17,7 +17,7 @@ flowchart LR
 - **Validation** measures progress and selects `best_model.pt` by highest foreground IoU; validation loss breaks ties. Tune settings and the foreground probability threshold using validation, not test.
 - **Test** is the final held-out comparison after selection. Do not adjust this baseline based on test errors and still describe its test result as untouched evidence. Later model comparisons should follow a predefined evaluation protocol rather than repeatedly tuning on test.
 
-Blocks are assigned as groups and stratified by mean annotation count per tile. The current baseline uses 1 km blocks, with tiles assigned by their bounding-box centers. There is no separation buffer: neighbors and buildings crossing split boundaries can remain correlated. This tests held-out neighborhoods within Paris, **not unseen countries or cities**. Annotation counts approximate density; they do not guarantee matched land-use distributions or equal tile counts.
+Blocks are assigned as groups and stratified by mean annotation count per tile. Single-AOI baselines use 1 km blocks within one city (testing held-out neighborhoods within that city, **not unseen countries or cities**). Multi-AOI snapshots (such as `spacenet2-all4-1km`, covering Vegas, Paris, Shanghai, and Khartoum) compute independent 1 km blocks in each AOI's local UTM CRS and report both overall micro metrics and per-AOI breakdowns (`metrics_by_aoi`). There is no separation buffer: neighbors and buildings crossing split boundaries can remain correlated. Annotation counts approximate density; they do not guarantee matched land-use distributions or equal tile counts.
 
 ## What the metrics mean
 
@@ -77,7 +77,7 @@ Images contain SpaceNet 2 Paris imagery and annotations, CC BY-SA 4.0; see [fixt
 
 New evaluations automatically write:
 
-- `metrics.json`: full-split metrics, checkpoint/snapshot provenance, selected gallery IDs and seed.
+- `metrics.json`: full-split micro metrics, per-AOI micro breakdowns (`metrics_by_aoi`), checkpoint/snapshot provenance (including `training_snapshot_id` for cross-snapshot evaluations), selected gallery IDs and seed.
 - `prediction-gallery-preview-01.jpg`, `prediction-gallery-preview-02.jpg`, etc.: 4800 × 4800 JPEG pages rendered directly from the selected tiles. Each page has four rows and four columns, with unused rows left blank on the last page.
 
 Each page is rendered at 300 DPI with JPEG quality 92 and full colour resolution for the error overlays. Adding examples adds pages, not smaller panels or a larger combined PNG. This is a rendering decision and does not change inference or metrics. Older runs can still contain the original PNG.

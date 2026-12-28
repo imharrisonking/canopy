@@ -486,3 +486,196 @@ def test_experiment_config_validates_dataset_aois_and_cli_uses_raw_dir(
     )
     assert args.handler(args) == 0
     assert (output_dir / "manifest.json").is_file()
+
+
+def test_preparation_skips_degenerate_clip_geometries_and_subpixel_slivers(
+    tmp_path: Path,
+) -> None:
+    """Skip zero-area Point/LineString clipping artifacts and sub-pixel edge slivers."""
+    raw_dir = tmp_path / "raw"
+    _write_synthetic_aoi_tiles(
+        raw_dir, SpaceNetAOI.VEGAS, base_lon=-115.20, base_lat=36.10, count=4
+    )
+    labels_dir = raw_dir / "AOI_2_Vegas" / "geojson_buildings"
+    img1_label = (
+        labels_dir / "SN2_buildings_train_AOI_2_Vegas_geojson_buildings_img1.geojson"
+    )
+    payload = json.loads(img1_label.read_text(encoding="utf-8"))
+    poly_feature = payload["features"][0]
+    payload["features"].extend(
+        [
+            {
+                "type": "Feature",
+                "properties": {"id": "clip-point"},
+                "geometry": {"type": "Point", "coordinates": [-115.20, 36.10, 0.0]},
+            },
+            {
+                "type": "Feature",
+                "properties": {"id": "clip-line"},
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[-115.20, 36.10], [-115.1999, 36.10]],
+                },
+            },
+            {
+                "type": "Feature",
+                "properties": {"id": "clip-gc"},
+                "geometry": {
+                    "type": "GeometryCollection",
+                    "geometries": [
+                        {"type": "Point", "coordinates": [-115.20, 36.10]},
+                        poly_feature["geometry"],
+                    ],
+                },
+            },
+        ]
+    )
+    img1_label.write_text(json.dumps(payload), encoding="utf-8")
+
+    # Replace img2's polygon with an in-bounds sub-pixel edge sliver (valid CRS, 0 rasterized px).
+    img2_label = (
+        labels_dir / "SN2_buildings_train_AOI_2_Vegas_geojson_buildings_img2.geojson"
+    )
+    lon2, lat2 = -115.20 + 0.03, 36.10 + 0.02
+    tiny = 1e-6
+    img2_label.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": "sliver"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [lon2, lat2],
+                                    [lon2 + tiny, lat2],
+                                    [lon2 + tiny, lat2 + tiny],
+                                    [lon2, lat2 + tiny],
+                                    [lon2, lat2],
+                                ]
+                            ],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    output_dir = tmp_path / "prepared" / "vegas-degenerate"
+    manifest = prepare_spacenet2_from_raw(
+        raw_dir=raw_dir,
+        output_dir=output_dir,
+        aois=[SpaceNetAOI.VEGAS],
+        block_size_m=1000.0,
+    )
+    by_id = {sample["tile_id"]: sample for sample in manifest["samples"]}
+    assert by_id["AOI_2_Vegas_img1"]["annotation_count"] == 2
+    assert by_id["AOI_2_Vegas_img1"]["building_pixels"] > 0
+    assert by_id["AOI_2_Vegas_img2"]["annotation_count"] == 1
+    assert by_id["AOI_2_Vegas_img2"]["building_pixels"] == 0
+
+    # Truly out-of-bounds / misprojected polygons must still fail fast.
+    bad_raw = tmp_path / "bad-raw"
+    _write_synthetic_aoi_tiles(
+        bad_raw, SpaceNetAOI.VEGAS, base_lon=-115.20, base_lat=36.10, count=4
+    )
+    bad_label = (
+        bad_raw
+        / "AOI_2_Vegas"
+        / "geojson_buildings"
+        / "SN2_buildings_train_AOI_2_Vegas_geojson_buildings_img1.geojson"
+    )
+    bad_label.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": "wrong-crs"},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [10.0, 10.0],
+                                    [10.01, 10.0],
+                                    [10.01, 10.01],
+                                    [10.0, 10.01],
+                                    [10.0, 10.0],
+                                ]
+                            ],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpaceNetPreparationError, match="no valid pixels"):
+        prepare_spacenet2_from_raw(
+            raw_dir=bad_raw,
+            output_dir=tmp_path / "prepared" / "vegas-bad",
+            aois=[SpaceNetAOI.VEGAS],
+            block_size_m=1000.0,
+        )
+
+    # A MultiPolygon whose disjoint parts lie outside opposite sides of the tile
+    # (so its combined bounding box straddles the tile) must also fail fast.
+    straddle_raw = tmp_path / "straddle-raw"
+    _write_synthetic_aoi_tiles(
+        straddle_raw, SpaceNetAOI.VEGAS, base_lon=-115.20, base_lat=36.10, count=4
+    )
+    straddle_label = (
+        straddle_raw
+        / "AOI_2_Vegas"
+        / "geojson_buildings"
+        / "SN2_buildings_train_AOI_2_Vegas_geojson_buildings_img1.geojson"
+    )
+    straddle_label.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": "straddling-multipolygon"},
+                        "geometry": {
+                            "type": "MultiPolygon",
+                            "coordinates": [
+                                [
+                                    [
+                                        [-115.21, 36.10],
+                                        [-115.205, 36.10],
+                                        [-115.205, 36.101],
+                                        [-115.21, 36.101],
+                                        [-115.21, 36.10],
+                                    ]
+                                ],
+                                [
+                                    [
+                                        [-115.19, 36.10],
+                                        [-115.185, 36.10],
+                                        [-115.185, 36.101],
+                                        [-115.19, 36.101],
+                                        [-115.19, 36.10],
+                                    ]
+                                ],
+                            ],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpaceNetPreparationError, match="no valid pixels"):
+        prepare_spacenet2_from_raw(
+            raw_dir=straddle_raw,
+            output_dir=tmp_path / "prepared" / "vegas-straddle",
+            aois=[SpaceNetAOI.VEGAS],
+            block_size_m=1000.0,
+        )

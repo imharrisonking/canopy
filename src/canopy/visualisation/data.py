@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import os
 from pathlib import Path
 from types import ModuleType
 
@@ -101,12 +103,26 @@ def _render_split_map(
             )
         )
     if snapshot_dir is not None:
-        for sample in samples:
+
+        def _load_thumbnail(
+            sample: SnapshotSample,
+        ) -> tuple[np.ndarray, list[float]]:
             with rasterio.open(snapshot_dir / sample["image"]) as image_source:
                 image = image_source.read([1, 2, 3])[:, ::8, ::8]
                 valid = image_source.dataset_mask()[::8, ::8] > 0
-            rgb = stretch_rgb_for_display(image, valid)
-            left, bottom, right, top = sample["bounds_m"]
+            return stretch_rgb_for_display(image, valid), sample["bounds_m"]
+
+        if len(samples) <= 4:
+            thumbnails = [_load_thumbnail(sample) for sample in samples]
+        else:
+            workers = max(1, min(16, (os.cpu_count() or 4) * 4, len(samples)))
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="canopy-thumb",
+            ) as executor:
+                thumbnails = list(executor.map(_load_thumbnail, samples))
+        for rgb, bounds_m in thumbnails:
+            left, bottom, right, top = bounds_m
             axis.imshow(
                 rgb,
                 extent=(left, right, bottom, top),

@@ -447,6 +447,7 @@ def test_train_resume_bundle_infer_and_compare_offline(tmp_path: Path) -> None:
     assert (compare_dir / "comparison-metrics.png").is_file()
     assert (compare_dir / "comparison-gallery-01.jpg").is_file()
     assert (compare_dir / "comparison-disagreements.jpg").is_file()
+    gc.collect()
 
 
 def test_cli_evaluate_rejects_tune_threshold_on_test(tmp_path: Path) -> None:
@@ -571,3 +572,231 @@ def test_cosine_scheduler_resume_matches_uninterrupted_run(
     )
     for key, full_tensor in full_ckpt["model_state_dict"].items():
         torch.testing.assert_close(resumed_ckpt["model_state_dict"][key], full_tensor)
+
+
+def _write_multi_aoi_synthetic_snapshot(
+    root: Path,
+    *,
+    snapshot_id: str = "synthetic-multi-aoi-0001",
+    tile_size: int = 65,
+) -> Path:
+    """Create a tiny aligned two-AOI snapshot on disk for per-AOI metric tests."""
+    images_dir = root / "images"
+    masks_dir = root / "masks"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    masks_dir.mkdir(parents=True, exist_ok=True)
+
+    rng = np.random.default_rng(19)
+    samples: list[dict[str, object]] = []
+    specs = [
+        ("AOI_2_Vegas_img1", "AOI_2_Vegas", "train", True),
+        ("AOI_3_Paris_img1", "AOI_3_Paris", "train", True),
+        ("AOI_2_Vegas_img2", "AOI_2_Vegas", "validation", True),
+        ("AOI_3_Paris_img2", "AOI_3_Paris", "validation", True),
+        ("AOI_2_Vegas_img3", "AOI_2_Vegas", "test", True),
+        ("AOI_2_Vegas_img4", "AOI_2_Vegas", "test", False),
+        ("AOI_3_Paris_img3", "AOI_3_Paris", "test", True),
+        ("AOI_4_Shanghai_img1", "AOI_4_Shanghai", "test", True),
+    ]
+    transform = from_origin(450000.0, 5410000.0, 0.3, 0.3)
+    for idx, (tile_id, aoi, split, has_fg) in enumerate(specs):
+        image = rng.integers(100, 1800, size=(3, tile_size, tile_size), dtype=np.uint16)
+        mask = np.zeros((tile_size, tile_size), dtype=np.uint8)
+        if has_fg:
+            offset = (idx % 3) * 4
+            mask[10 + offset : 28 + offset, 12 + offset : 32 + offset] = 1
+            image[:, 10 + offset : 28 + offset, 12 + offset : 32 + offset] = 1950
+
+        img_rel = f"images/{tile_id}.tif"
+        mask_rel = f"masks/{tile_id}.tif"
+        with rasterio.open(
+            root / img_rel,
+            "w",
+            driver="GTiff",
+            height=tile_size,
+            width=tile_size,
+            count=3,
+            dtype="uint16",
+            crs="EPSG:32631",
+            transform=transform,
+        ) as dst:
+            dst.write(image)
+        with rasterio.open(
+            root / mask_rel,
+            "w",
+            driver="GTiff",
+            height=tile_size,
+            width=tile_size,
+            count=1,
+            dtype="uint8",
+            crs="EPSG:32631",
+            transform=transform,
+            nodata=255,
+        ) as dst:
+            dst.write(mask, 1)
+        samples.append(
+            {
+                "tile_id": tile_id,
+                "aoi": aoi,
+                "split": split,
+                "image": img_rel,
+                "mask": mask_rel,
+            }
+        )
+
+    manifest = {
+        "schema_version": 1,
+        "snapshot_id": snapshot_id,
+        "aoi": "AOI_2_Vegas,AOI_3_Paris,AOI_4_Shanghai",
+        "aois": ["AOI_2_Vegas", "AOI_3_Paris", "AOI_4_Shanghai"],
+        "preparation": {
+            "image_product": "PS-RGB",
+            "spatial_split": {"block_size_m": 1000.0},
+        },
+        "samples": samples,
+    }
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest_path
+
+
+def test_multi_aoi_metrics_breakdown_and_cross_snapshot_compare(tmp_path: Path) -> None:
+    """Emit exact per-AOI micro metrics and enforce opt-in cross-snapshot compare."""
+    multi_manifest = _write_multi_aoi_synthetic_snapshot(
+        tmp_path / "multi-snapshot", snapshot_id="multi-aoi-snap-0001"
+    )
+    paris_manifest = _write_synthetic_snapshot(tmp_path / "paris-snapshot")
+    unet_cfg = _write_config_toml(
+        tmp_path / "unet.toml",
+        name="smoke-multi-unet",
+        model_toml='architecture = "unet"\nbase_channels = 4',
+        epochs=1,
+        lr_scheduler="none",
+        warmup_epochs=0,
+    )
+    multi_run = train_model(
+        multi_manifest, unet_cfg, device_name="cpu", runs_dir=tmp_path / "runs-multi"
+    )
+    paris_run = train_model(
+        paris_manifest, unet_cfg, device_name="cpu", runs_dir=tmp_path / "runs-paris"
+    )
+
+    # 1. evaluate_checkpoint emits per-AOI micro metrics summing exactly to overall counts.
+    eval_report, _ = evaluate_checkpoint(
+        multi_manifest,
+        multi_run / "best_model.pt",
+        device=torch.device("cpu"),
+        split="test",
+        threshold=0.5,
+        gallery_count=3,
+    )
+    assert eval_report["training_snapshot_id"] == "multi-aoi-snap-0001"
+    by_aoi = eval_report["metrics_by_aoi"]
+    assert sorted(by_aoi.keys()) == [
+        "AOI_2_Vegas",
+        "AOI_3_Paris",
+        "AOI_4_Shanghai",
+    ]
+    assert by_aoi["AOI_2_Vegas"]["sample_count"] == 2
+    assert by_aoi["AOI_3_Paris"]["sample_count"] == 1
+    assert by_aoi["AOI_4_Shanghai"]["sample_count"] == 1
+    assert sum(int(item["sample_count"]) for item in by_aoi.values()) == int(
+        eval_report["metrics"]["sample_count"]
+    )
+    for count_key in ("true_positive", "false_positive", "false_negative"):
+        assert sum(int(item[count_key]) for item in by_aoi.values()) == int(
+            eval_report["metrics"][count_key]
+        )
+    for aoi_metrics in by_aoi.values():
+        assert {"iou", "dice", "precision", "recall", "loss"} <= aoi_metrics.keys()
+
+    # 2. compare_checkpoints rejects cross-snapshot by default.
+    with pytest.raises(ValueError, match="allow-cross-snapshot"):
+        compare_checkpoints(
+            paris_manifest,
+            [
+                ComparisonCandidate("Paris-only", paris_run, threshold=0.5),
+                ComparisonCandidate("Multi-AOI", multi_run, threshold=0.5),
+            ],
+            device=torch.device("cpu"),
+            split="test",
+            output_dir=tmp_path / "compare-rejected",
+            gallery_count=2,
+            disagreement_count=1,
+            inference_warmup_tiles=1,
+            inference_measure_tiles=2,
+            inference_repeats=1,
+        )
+
+    # 3. Opt-in cross-snapshot compare succeeds on both multi-AOI and Paris manifests.
+    compare_multi_dir = tmp_path / "compare-multi"
+    multi_report_path = compare_checkpoints(
+        multi_manifest,
+        [
+            ComparisonCandidate("Multi-AOI", multi_run, threshold=0.5),
+            ComparisonCandidate("Paris-only", paris_run, threshold=0.5),
+        ],
+        device=torch.device("cpu"),
+        split="test",
+        output_dir=compare_multi_dir,
+        gallery_count=3,
+        disagreement_count=2,
+        inference_warmup_tiles=1,
+        inference_measure_tiles=2,
+        inference_repeats=1,
+        allow_cross_snapshot=True,
+    )
+    multi_report = json.loads(multi_report_path.read_text(encoding="utf-8"))
+    assert multi_report["allow_cross_snapshot"] is True
+    assert multi_report["dataset"]["aois"] == [
+        "AOI_2_Vegas",
+        "AOI_3_Paris",
+        "AOI_4_Shanghai",
+    ]
+    for candidate in multi_report["candidates"]:
+        cand_by_aoi = candidate["metrics_by_aoi"]
+        assert sorted(cand_by_aoi.keys()) == [
+            "AOI_2_Vegas",
+            "AOI_3_Paris",
+            "AOI_4_Shanghai",
+        ]
+        assert sum(int(v["true_positive"]) for v in cand_by_aoi.values()) == int(
+            candidate["metrics"]["true_positive"]
+        )
+    assert (
+        multi_report["candidates"][0]["training_snapshot_id"] == "multi-aoi-snap-0001"
+    )
+    assert (
+        multi_report["candidates"][1]["training_snapshot_id"]
+        == "synthetic-snapshot-0001"
+    )
+    summary_md = (compare_multi_dir / "comparison-summary.md").read_text(
+        encoding="utf-8"
+    )
+    assert "## Per-AOI Breakdown" in summary_md
+    assert "AOI_2_Vegas" in summary_md
+    assert "AOI_4_Shanghai" in summary_md
+    assert "--allow-cross-snapshot" in summary_md
+
+    # 4. CLI compare parser accepts --allow-cross-snapshot.
+    parser = build_parser()
+    parsed = parser.parse_args(
+        [
+            "compare",
+            "--manifest",
+            str(paris_manifest),
+            "--candidate",
+            f"Paris-only={paris_run}@0.5",
+            "--candidate",
+            f"Multi-AOI={multi_run}@0.5",
+            "--device",
+            "cpu",
+            "--split",
+            "test",
+            "--output-dir",
+            str(tmp_path / "cli-compare"),
+            "--allow-cross-snapshot",
+        ]
+    )
+    assert parsed.allow_cross_snapshot is True
+    gc.collect()

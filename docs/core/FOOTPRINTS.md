@@ -8,7 +8,7 @@ The initial real-data smoke test fetched individual Paris image/label objects, n
 
 ## What makes a usable example
 
-- The imagery and reference polygons must describe the same tile. Rasterize onto the imagery's grid with its coordinate reference and transform. Use overlays to inspect alignment.
+- The imagery and reference polygons must describe the same tile. Rasterize onto the imagery's grid with its coordinate reference and transform. Use overlays to inspect alignment. Zero-area SpaceNet 2 tile-clipping artifacts (`Point`, `LineString`, etc., including those nested inside `GeometryCollection`s) are skipped during preparation, and in-bounds sub-pixel/nodata-edge slivers are tolerated while out-of-bounds CRS or pairing mismatches still fail fast.
 - Keep annotated empty tiles, missing annotations, and nodata distinct. Only an annotated empty tile is evidence of background throughout the observed tile.
 - Canopy assigns each tile by its centroid to a projected-coordinate grid block and stratifies complete blocks across train, validation, and test by per-block building density so each split mixes dense urban, suburban, and sparse neighborhoods. The baseline and pilot configs use 1 km blocks; the small smoke config retains 5 km blocks. Review both coordinate and RGB-backed split maps for the AOI.
 - Keep downloaded SpaceNet archives separate from the portable prepared snapshot. The snapshot contains the chosen RGB images, original GeoJSON, raster masks, checksums and manifest, so it can move between local and AWS storage as one unit.

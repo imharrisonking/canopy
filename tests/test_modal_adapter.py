@@ -65,8 +65,11 @@ def test_modal_adapter_image_and_volume_path_handling(monkeypatch, tmp_path) -> 
     assert ("apt_install", ("libexpat1",)) in image_calls
     assert namespace["VOLUME_NAME"] == "canopy-spacenet"
     assert namespace["app"].description == "canopy-spacenet-training"
-    assert namespace["PILOT_TRAIN_TIMEOUT_SECONDS"] == 50 * 60
-    assert namespace["PILOT_EVALUATION_TIMEOUT_SECONDS"] == 10 * 60
+    assert namespace["DATA_DOWNLOAD_TIMEOUT_SECONDS"] == 60 * 60
+    assert namespace["DATA_PREPARE_TIMEOUT_SECONDS"] == 60 * 60
+    assert namespace["PILOT_TRAIN_TIMEOUT_SECONDS"] == 4 * 60 * 60
+    assert namespace["PILOT_EVALUATION_TIMEOUT_SECONDS"] == 20 * 60
+    assert namespace["BENCHMARK_TIMEOUT_SECONDS"] == 45 * 60
     assert namespace["download_raw_remote"].name == "download_raw_remote"
     assert namespace["prepare_remote"].name == "prepare_remote"
     assert namespace["train_remote"].name == "train_remote"

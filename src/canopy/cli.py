@@ -244,6 +244,17 @@ def _evaluate(args: argparse.Namespace) -> int:
             for name in ("iou", "precision", "recall", "dice")
         )
     )
+    metrics_by_aoi = report.get("metrics_by_aoi", {})
+    if len(metrics_by_aoi) > 1:
+        print("Per-AOI metrics:")
+        for aoi, aoi_metrics in metrics_by_aoi.items():
+            print(
+                f"  {aoi} (n={int(aoi_metrics['sample_count'])}): "
+                + ", ".join(
+                    f"{name}={float(aoi_metrics[name]):.4f}"
+                    for name in ("iou", "precision", "recall", "dice")
+                )
+            )
     if sweep_path is not None:
         print(f"Threshold sweep: {sweep_path}")
     print(f"Report: {report_path}")
@@ -309,6 +320,7 @@ def _compare(args: argparse.Namespace) -> int:
             inference_warmup_tiles=args.inference_warmup_tiles,
             inference_measure_tiles=args.inference_measure_tiles,
             inference_repeats=args.inference_repeats,
+            allow_cross_snapshot=bool(getattr(args, "allow_cross_snapshot", False)),
             allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
     except (OSError, TypeError, ValueError, RuntimeError) as error:
@@ -776,6 +788,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--inference-repeats",
         type=int,
         default=DEFAULT_COMPARE_INFERENCE_REPEATS,
+    )
+    compare.add_argument(
+        "--allow-cross-snapshot",
+        action="store_true",
+        help="permit comparing checkpoints trained on a different snapshot against this manifest",
     )
     compare.add_argument(
         OVERRIDE_FLAG,

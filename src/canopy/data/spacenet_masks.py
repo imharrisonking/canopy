@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
@@ -16,6 +17,11 @@ from rasterio.warp import transform_geom
 from canopy.data.spacenet_tiles import SpaceNetPreparationError, TileMetadata
 
 _CHUNK_SIZE = 1024 * 1024
+_DEGENERATE_CLIP_GEOMETRY_TYPES = frozenset(
+    {"Point", "MultiPoint", "LineString", "MultiLineString"}
+)
+
+logger = logging.getLogger(__name__)
 
 
 type LinearRing = list[list[float]]
@@ -76,14 +82,50 @@ def _read_geojson_crs(collection: dict[str, object], label_path: Path) -> CRS:
         ) from error
 
 
+def _extract_polygon_geometries(
+    geometry: dict[str, object],
+    label_path: Path,
+) -> list[dict[str, object]]:
+    """Extract polygon/multipolygon geometries, skipping zero-area clipping artifacts.
+
+    SpaceNet 2 tile-boundary clipping occasionally turns edge-grazing building
+    polygons into degenerate ``Point``, ``LineString``, or mixed
+    ``GeometryCollection`` entries. Zero-area geometries carry no footprint
+    pixels and are ignored while unknown geometry types still fail fast.
+    """
+    geom_type = geometry.get("type")
+    if geom_type in {"Polygon", "MultiPolygon"}:
+        return [geometry]
+    if geom_type in _DEGENERATE_CLIP_GEOMETRY_TYPES:
+        return []
+    if geom_type == "GeometryCollection":
+        members = geometry.get("geometries", [])
+        if not isinstance(members, list):
+            raise SpaceNetPreparationError(
+                f"Invalid GeometryCollection in {label_path}"
+            )
+        extracted: list[dict[str, object]] = []
+        for member in members:
+            if not isinstance(member, dict):
+                raise SpaceNetPreparationError(
+                    f"Invalid GeometryCollection member in {label_path}"
+                )
+            extracted.extend(_extract_polygon_geometries(member, label_path))
+        return extracted
+    raise SpaceNetPreparationError(
+        f"Non-polygon annotation in {label_path}: {geom_type}"
+    )
+
+
 def _read_projected_footprints(
     label_path: Path,
     destination_crs: CRS,
 ) -> list[Polygon | MultiPolygon]:
     """Load polygon annotations and reproject them to the image CRS.
 
-    Features without geometries are ignored. Polygon and multipolygon features
-    are retained before rasterization.
+    Features without geometries and zero-area tile-clipping artifacts (Points
+    and LineStrings) are ignored. Polygon and multipolygon features (including
+    those nested inside GeometryCollections) are retained before rasterization.
 
     Args:
         label_path: GeoJSON file containing the source annotations.
@@ -121,6 +163,7 @@ def _read_projected_footprints(
 
     source_crs = _read_geojson_crs(collection, label_path)
     geometries: list[Polygon | MultiPolygon] = []
+    skipped_degenerate = 0
     for feature in features:
         if not isinstance(feature, dict):
             raise SpaceNetPreparationError(f"Invalid GeoJSON feature in {label_path}")
@@ -129,18 +172,25 @@ def _read_projected_footprints(
             continue
         if not isinstance(geometry, dict):
             raise SpaceNetPreparationError(f"Invalid geometry in {label_path}")
-        if geometry.get("type") not in {"Polygon", "MultiPolygon"}:
-            raise SpaceNetPreparationError(
-                f"Non-polygon annotation in {label_path}: {geometry.get('type')}"
-            )
-        try:
-            projected = transform_geom(source_crs, destination_crs, geometry)
-            geometries.append(cast(Polygon | MultiPolygon, projected))
-        except Exception as error:
-            raise SpaceNetPreparationError(
-                f"Cannot transform a footprint in {label_path} from "
-                f"{source_crs} to {destination_crs}: {error}"
-            ) from error
+        extracted = _extract_polygon_geometries(geometry, label_path)
+        if not extracted:
+            skipped_degenerate += 1
+            continue
+        for poly_geom in extracted:
+            try:
+                projected = transform_geom(source_crs, destination_crs, poly_geom)
+                geometries.append(cast(Polygon | MultiPolygon, projected))
+            except Exception as error:
+                raise SpaceNetPreparationError(
+                    f"Cannot transform a footprint in {label_path} from "
+                    f"{source_crs} to {destination_crs}: {error}"
+                ) from error
+    if skipped_degenerate:
+        logger.debug(
+            "Skipped %d zero-area clipped geometry feature(s) in %s",
+            skipped_degenerate,
+            label_path.name,
+        )
     return geometries
 
 
@@ -192,10 +242,25 @@ def write_footprint_mask(
                     f"Cannot rasterize building polygons from {label_path}: {error}"
                 ) from error
             if not np.any(mask & valid):
-                raise SpaceNetPreparationError(
-                    f"{annotation_count} footprints in {label_path} rasterize to "
-                    "no valid pixels on the paired image grid; check the label CRS "
-                    "and image/label pairing"
+                touched = rasterize(
+                    ((geometry, 1) for geometry in geometries),
+                    out_shape=(tile.height, tile.width),
+                    transform=tile.transform,
+                    fill=0,
+                    dtype="uint8",
+                    all_touched=True,
+                )
+                if not np.any(touched):
+                    raise SpaceNetPreparationError(
+                        f"{annotation_count} footprints in {label_path} rasterize to "
+                        "no valid pixels on the paired image grid; check the label CRS "
+                        "and image/label pairing"
+                    )
+                logger.debug(
+                    "%d sub-pixel/nodata-edge footprint(s) in %s touched tile "
+                    "pixels but rasterized to 0 valid pixel centers",
+                    annotation_count,
+                    label_path.name,
                 )
         mask[~valid] = 255
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import os
 import random
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +32,7 @@ class _Sample:
     tile_id: str
     image_path: Path
     mask_path: Path
+    aoi: str = "unknown"
 
 
 def apply_geometric_augmentation(
@@ -325,15 +328,23 @@ class SpaceNetDataset(Dataset[TileSample]):
             or self.augmentation.photometric
             or self.augmentation.scale
         )
+        default_aoi = str(manifest.get("aoi", "unknown"))
         self.samples = [
-            self._resolve_sample(entry)
+            self._resolve_sample(entry, default_aoi=default_aoi)
             for entry in entries
             if entry.get("split") == split
         ]
         if not self.samples:
             raise ValueError(f"Snapshot has no samples in the {split!r} split")
+        self.aoi_by_tile_id: dict[str, str] = {
+            sample.tile_id: sample.aoi for sample in self.samples
+        }
+        self.aois: tuple[str, ...] = tuple(
+            sorted({sample.aoi for sample in self.samples})
+        )
         self.resolution: tuple[int, int] | None = None
-        for sample in self.samples:
+
+        def _validate_sample_alignment(sample: _Sample) -> tuple[int, int]:
             with (
                 rasterio.open(sample.image_path) as image,
                 rasterio.open(sample.mask_path) as mask,
@@ -350,21 +361,37 @@ class SpaceNetDataset(Dataset[TileSample]):
                     raise ValueError(
                         f"Image/mask grids are not aligned for {sample.tile_id}"
                     )
-                if self.resolution is None:
-                    self.resolution = image.shape
-                elif image.shape != self.resolution:
-                    raise ValueError(
-                        "All samples in a split must share one image resolution"
-                    )
+                return (int(image.shape[0]), int(image.shape[1]))
 
-    def _resolve_sample(self, entry: dict[str, object]) -> _Sample:
+        if len(self.samples) <= 4:
+            shapes = [_validate_sample_alignment(sample) for sample in self.samples]
+        else:
+            workers = max(1, min(16, (os.cpu_count() or 4) * 4, len(self.samples)))
+            with concurrent.futures.ThreadPoolExecutor(
+                max_workers=workers,
+                thread_name_prefix="canopy-verify",
+            ) as executor:
+                shapes = list(executor.map(_validate_sample_alignment, self.samples))
+
+        for shape in shapes:
+            if self.resolution is None:
+                self.resolution = shape
+            elif shape != self.resolution:
+                raise ValueError(
+                    "All samples in a split must share one image resolution"
+                )
+
+    def _resolve_sample(
+        self, entry: dict[str, object], *, default_aoi: str = "unknown"
+    ) -> _Sample:
         """Resolve manifest-relative image and mask paths safely.
 
         Args:
             entry: Manifest record containing tile ID and relative file paths.
+            default_aoi: Fallback AOI identifier when the sample omits ``aoi``.
 
         Returns:
-            Paths to the sample's image and rasterized mask.
+            Paths to the sample's image and rasterized mask plus AOI label.
 
         Raises:
             ValueError: If required paths are missing or resolve outside the snapshot.
@@ -377,6 +404,12 @@ class SpaceNetDataset(Dataset[TileSample]):
                 raise TypeError("Image and mask paths must be strings")
             image_path = (self.root / image).resolve(strict=True)
             mask_path = (self.root / mask).resolve(strict=True)
+            raw_aoi = entry.get("aoi")
+            aoi = (
+                raw_aoi.strip()
+                if isinstance(raw_aoi, str) and raw_aoi.strip()
+                else default_aoi
+            )
         except (KeyError, OSError, TypeError) as error:
             raise ValueError(
                 f"Invalid sample entry in {self.root / 'manifest.json'}"
@@ -385,7 +418,7 @@ class SpaceNetDataset(Dataset[TileSample]):
             self.root
         ):
             raise ValueError(f"Sample paths must stay inside snapshot: {tile_id}")
-        return _Sample(tile_id, image_path, mask_path)
+        return _Sample(tile_id, image_path, mask_path, aoi=aoi)
 
     def __len__(self) -> int:
         """Return the number of paired samples in the selected split.
