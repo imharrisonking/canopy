@@ -9,7 +9,7 @@ This report compares six building-footprint segmentation architectures—spannin
 - **Swin-V2-Tiny U-Net (`0.7013` test IoU, BSD-3-Clause) proves Canopy does not need non-commercial transformer weights:** Swin-V2-Tiny beats SegFormer-B0 (`0.6913`, NVIDIA Non-Commercial) by `+1.0 pp` test IoU and achieves the lowest held-out BCE loss of all six models (`0.2706`), at the cost of slower shifted-window attention (`27.7 ms` A10 / `2.64 s` CPU forward, `29.0 min` training).
 - **Compact & efficiency frontier:** **EfficientNet-B0 U-Net (`0.6798` test IoU, BSD-3-Clause)** gives a lightweight permissive option (`8.47M` params, `32.5 MB` `safetensors`, lowest A10 inference VRAM of any model at `224.4 MiB`). **SegFormer-B0 (`0.6913` test IoU)** remains the Pareto-smallest/fastest pretrained research reference (`3.71M` params, `14.2 MB`, `8.14 ms` A10 / `1,064 ms` CPU), retained strictly as a non-commercial research benchmark.
 - **Validation threshold calibration matters under class-weighted BCE:** Because all runs use `positive_weight = 10.0`, default `0.50` probabilities over-predict foreground. Sweeping thresholds on validation alone (`0.10`–`0.90` in `0.05` steps) improved validation IoU for every model—by `+1.2 pp` for Plain U-Net (`0.50 → 0.65`), `+3.2 pp` for EfficientNet-B0 (`0.75`), `+3.4 pp` for ResNet-34 (`0.75`), `+5.5 pp` for ConvNeXt-Tiny (`0.85`), `+6.0 pp` for Swin-V2-Tiny (`0.85`), and `+7.8 pp` for SegFormer-B0 (`0.85`).
-- **Recommendation for [#13](https://github.com/imharrisonking/canopy/issues/13): distribute `ConvNeXt-Tiny U-Net` trained with `bce_dice`** (see [Loss and augmentation upgrade (#41)](#loss-and-augmentation-upgrade-issue-41): **`0.7263` held-out test IoU** at validation-selected `thr = 0.35`, **`0.7260` at default `thr = 0.50`** with balanced `P = 0.8417 / R = 0.8408`, `121.9 MB` `safetensors`, BSD-3-Clause `torchvision` weights, and `5.52 s` single-tile CPU CLI wall time). If a smaller download is desired later, `EfficientNet-B0 U-Net` (`32.5 MB`, `0.6798` test IoU, BSD-3-Clause) is the natural lightweight companion.
+- **Recommendation for [#13](https://github.com/imharrisonking/canopy/issues/13): distribute `ConvNeXt-Tiny U-Net` trained on all 4 SpaceNet 2 AOIs with `bce_dice`** (see [Multi-AOI scaling and cross-geography generalization (#42)](#multi-aoi-scaling-and-cross-geography-generalization-issue-42): **`0.8003` held-out 4-AOI test IoU** across 1,533 tiles at both `thr = 0.45` and default `thr = 0.50`, **`0.7330` on the frozen 146-tile Paris test split** beating Paris-only #41's `0.7263` by `+0.67 pp`, `121.9 MB` `safetensors`, BSD-3-Clause `torchvision` weights, and `5.52 s` single-tile CPU CLI wall time). If a smaller download is desired later, `EfficientNet-B0 U-Net` (`32.5 MB`, `0.6798` Paris test IoU, BSD-3-Clause) is the natural lightweight companion.
 
 ## Controlled experimental protocol
 
@@ -191,9 +191,93 @@ With `ConvNeXt-Tiny U-Net (bce_dice, epoch 29)` frozen on validation, it was eva
 
 *Figure 9: Commercial and mixed residential tiles (`img1314`, `img1359`, 19.5–20.0% building coverage) plus AOI border strips (`img1218`, `img1263`). On `img1314`, `BCE+Dice` recovers the entire striped rectangular warehouse roof (`0.753 → 0.821` IoU, `+6.8 pp`, `P = 0.94`), while `WBCE` retains a slight edge on the thin border strips.*
 
+## Multi-AOI scaling and cross-geography generalization (issue #42)
+
+Following the single-city Paris upgrades above, [issue #42](https://github.com/imharrisonking/canopy/issues/42) expanded training to **all four official SpaceNet 2 AOIs** (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`—**10,592 tiles**, 9.3× more training tiles than Paris alone) using the winning #41 recipe (`ConvNeXt-Tiny U-Net`, `bce_dice`, geometric flips/rotations only, 30 epochs, `seed = 42`, [`spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml)).
+
+### Frozen 4-AOI SpaceNet 2 snapshot (`spacenet2-all4-1km`)
+
+- **Snapshot ID:** `3dca3c79267c3a810f535305ad0a9adc68e19965cb98d61d74811f9d38dd4d5c` (`3dca3c79267c`)
+- **Zero-leakage Paris split verification:** Because each AOI's 1 km density-stratified spatial split runs independently in its local UTM zone with `seed = 42`, the `AOI_3_Paris` train (`802`), validation (`200`), and test (`146`) tile IDs inside `spacenet2-all4-1km` match `paris-full-1km` (`a8145f16dfbe`) with **zero differences**, enabling an exact leakage-free comparison on the identical 146 Paris test tiles.
+- **Real-world SpaceNet 2 label hygiene:** Preparing Vegas, Shanghai, and Khartoum surfaced official OGR tile-clipping artifacts (`Point`/`LineString`/mixed `GeometryCollection` zero-area geometries and sub-pixel edge slivers); `canopy prepare-spacenet2` now skips zero-area clipping geometries and tolerates in-bounds sub-pixel slivers while still failing fast on out-of-bounds CRS/pairing errors.
+
+| AOI | Split CRS | Total tiles | Train / Val / Test tiles | Train / Val / Test 1 km blocks | Bldg pixel % (tr / va / te) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `AOI_2_Vegas` | `EPSG:32611` | 3,850 | 2,754 / 580 / 516 | 158 / 34 / 34 | 18.66 / 19.60 / 19.49% |
+| `AOI_3_Paris` | `EPSG:32631` | 1,148 | 802 / 200 / 146 | 46 / 10 / 10 | 6.25 / 8.22 / 8.88% |
+| `AOI_4_Shanghai` | `EPSG:32651` | 4,582 | 3,204 / 660 / 718 | 217 / 47 / 47 | 11.92 / 13.24 / 11.81% |
+| `AOI_5_Khartoum` | `EPSG:32636` | 1,012 | 709 / 150 / 153 | 73 / 15 / 15 | 16.36 / 21.30 / 11.22% |
+| **Total (`spacenet2-all4-1km`)** | Per-AOI UTM | **10,592** | **7,469 / 1,590 / 1,533** | **494 / 106 / 106** | — |
+
+![Frozen 4-AOI SpaceNet 2 1 km density-stratified RGB split maps across Vegas, Paris, Shanghai, and Khartoum](images/multi-aoi-split-maps.jpg)
+
+*Figure 10: Per-AOI 1 km density-stratified RGB spatial splits for frozen snapshot `3dca3c79267c` across all four SpaceNet 2 cities.*
+
+### Validation progression, threshold selection, and held-out test results
+
+Run `issue42-convnext-tiny-all4-bce-dice-30ep/20261228T150255.276747Z-spacenet2-convnext-tiny-unet-all4-bce-dice` (Modal A10, commit `9beb57f`, `3.41 GiB` alloc / `4.34 GiB` reserved VRAM, ~4.3 min/epoch) improved smoothly through **epoch 30**, reaching **`0.7936` validation IoU** across all 1,590 validation tiles (`0.8459` Vegas, `0.7134` Paris, `0.7616` Shanghai, `0.7467` Khartoum). The single-pass validation threshold sweep selected **`threshold = 0.45`** (`0.79363` IoU vs `0.79357` at default `0.50`, a `0.006 pp` difference—confirming `bce_dice` stays sharply calibrated across all four cities).
+
+![Per-city cross-geography test IoU comparing Paris-only #41 vs 4-AOI #42 alongside 30-epoch validation progression and threshold sweep](images/multi-aoi-results.png)
+
+*Figure 11: Left — held-out test foreground IoU across all four cities (`1,533` tiles, `comparisons/issue42-all4-test-comparison`, commit `6877858`) comparing Paris-only `ConvNeXt-Tiny (#41 @ 0.35)` against 4-AOI `ConvNeXt-Tiny (#42 @ 0.45)`. Right — 30-epoch 4-AOI validation IoU curve and validation threshold sweep inset.*
+
+#### Per-city cross-geography held-out test breakdown (1,533 tiles, snapshot `3dca3c79267c`)
+
+| Held-out Test AOI | Tiles | Paris-only `#41 @ 0.35` IoU (P / R) | **4-AOI `#42 @ 0.45` IoU (Dice · P / R)** | **4-AOI `#42 @ 0.50` IoU (P / R)** | Gain (`#42 @ 0.45` vs `#41`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **`AOI_2_Vegas`** | 516 | `0.5815` (`0.742 / 0.729`) | **`0.8528`** (`0.9206 · 0.915 / 0.927`) | **`0.8530`** (`0.918 / 0.924`) | **`+27.13 pp`** |
+| **`AOI_3_Paris`** | 146 | `0.7263` (`0.833 / 0.850`) | **`0.7330`** (`0.8459 · 0.850 / 0.842`) | **`0.7323`** (`0.854 / 0.837`) | **`+0.67 pp`** |
+| **`AOI_4_Shanghai`** | 718 | `0.2938` (`0.623 / 0.357`) | **`0.7744`** (`0.8729 · 0.867 / 0.879`) | **`0.7743`** (`0.870 / 0.876`) | **`+48.06 pp`** |
+| **`AOI_5_Khartoum`** | 153 | `0.0663` (`0.816 / 0.067`) | **`0.6933`** (`0.8189 · 0.790 / 0.850`) | **`0.6932`** (`0.795 / 0.845`) | **`+62.70 pp`** |
+| **Overall 4-AOI micro** | **1,533** | **`0.4423`** (`0.714 / 0.537`) | **`0.8003`** (`0.8891 · 0.882 / 0.897`) | **`0.8003`** (`0.885 / 0.893`) | **`+35.80 pp`** |
+
+#### Direct progression on the identical 146 Paris held-out test tiles (`a8145f16dfbe`)
+
+Evaluated together via `compare_remote --allow-cross-snapshot` (`comparisons/issue42-paris-test-comparison`, commit `6877858`):
+
+| Milestone | Model & Recipe | Threshold | Paris Test IoU | Paris Test Dice | Precision | Recall | Test Loss |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| #3 | Plain U-Net (scratch, FP32, WBCE) | 0.50 | 0.4744 | 0.6435 | 0.5475 | 0.7805 | 0.5977 |
+| #4 | ResNet-34 U-Net (Paris WBCE) | 0.75 | 0.6918 | 0.8178 | 0.7869 | 0.8512 | 0.3003 |
+| #4 | ConvNeXt-Tiny U-Net (Paris WBCE) | 0.85 | 0.7180 | 0.8359 | 0.8311 | 0.8407 | 0.3039 |
+| #41 | ConvNeXt-Tiny U-Net (Paris BCE+Dice) | 0.35 | 0.7263 | 0.8414 | 0.8332 | **0.8498** | 0.1381 |
+| **#42** | **ConvNeXt-Tiny U-Net (4-AOI BCE+Dice)** | **0.45** | **`0.7330`** (`+0.67 pp`) | **`0.8459`** | `0.8503` | `0.8416` | **`0.1275`** |
+| **#42** | **ConvNeXt-Tiny U-Net (4-AOI BCE+Dice)** | **0.50** | **`0.7323`** (`+0.60 pp`) | **`0.8455`** | **`0.8544`** | `0.8368` | **`0.1275`** |
+
+- **Multi-city training helps Paris too (+0.67 pp, +1.50 pp over #4):** Scaling from 802 Paris tiles to 7,469 4-city tiles improves held-out Paris IoU from `0.7263 → 0.7330` (reducing Paris test loss `0.1381 → 0.1275` and boosting precision `0.8332 → 0.8503`, cutting false positives from `930k → 812k` px) with **zero extra parameters (`31.94M`), VRAM (`379.8 MiB`), or A10 latency (`19.1 ms/tile`)**.
+- **Paris-only collapses out of domain (`0.4423` 4-AOI IoU):** The single-city Paris checkpoint misses 64% of Shanghai building pixels (`0.2938` IoU) and 93% of Khartoum desert roofs (`0.0663` IoU). Training across all four cities lifts overall micro IoU by **`+35.80 pp` (`0.4423 → 0.8003`)**, led by Vegas (`0.8528`), Shanghai (`0.7744`), Paris (`0.7330`), and Khartoum (`0.6933`).
+
+### Side-by-side cross-city predictions and failure analysis
+
+![Side-by-side held-out test comparison on Las Vegas tiles img1522, img1632, img1817, and img1959](images/multi-aoi-test-vegas.jpg)
+
+*Figure 12: Held-out `AOI_2_Vegas` comparison (`gallery_seed = 42`). Paris-only misses desert residential roofs and bleeds false positives across apartment parking lots (`0.530–0.627` IoU); 4-AOI training lifts every tile sharply (`0.821–0.977` IoU).*
+
+![Side-by-side held-out test comparison on Shanghai industrial and greenhouse tiles img4169, img5657, img6014, and img6789](images/multi-aoi-test-shanghai.jpg)
+
+*Figure 13: Held-out `AOI_4_Shanghai` comparison (`img4169`, `img5657`, `img6014`, `img6789`). On `img5657`, Paris-only (`0.321`, `P = 0.45`) falsely marks rows of agricultural plastic greenhouses as buildings; 4-AOI (`0.690`, `P = 0.95`) rejects the greenhouses cleanly while recovering dark corrugated factory halls (`img6014`: `0.416 → 0.845`; `img6789`: `0.046 → 0.941`).*
+
+![Surfaced 4-AOI disagreement and failure tiles across Shanghai and Paris](images/multi-aoi-test-disagreements.jpg)
+
+*Figure 14: Highest-disagreement held-out test tiles across all 1,533 tiles (`comparisons/issue42-all4-test-comparison/comparison-disagreements.jpg`). Paris-only fails almost completely (`0.000–0.029` IoU) on large oblique/corrugated Shanghai port and factory complexes (`img1357`, `img3405`, `img1355`, `img3603`, `img3503`, `img6586`), whereas 4-AOI recovers `0.922–0.990` IoU (`ΔIoU = +0.92 to +0.97`) and cuts spurious FP on empty Shanghai tile `img1661` by 81% (`91,215 → 16,887` px).*
+
+![Held-out 4-AOI predictions on Shanghai solar-panel commercial roof img1113 and dense Khartoum desert roofs img1437](images/multi-aoi-test-khartoum-shanghai.jpg)
+
+*Figure 15: 4-AOI `ConvNeXt-Tiny (@ 0.45)` held-out test predictions (`prediction-gallery-preview-03.jpg`). Top (`AOI_4_Shanghai_img1113`): recovers a large solar-panel-covered commercial hall cleanly, with a thin red FP strip along the left off-nadir facade edge. Bottom (`AOI_5_Khartoum_img1437`): illustrates why Khartoum scores lowest in precision (`0.7898`, `0.6933` IoU)—sand-colored mud-brick compounds blend into narrow alleys and courtyards, causing adjacent flat roofs to merge (red FP in courtyard gaps) even while recall reaches `0.8502`.*
+
+![Cross-city gallery covering Shanghai img7539, Khartoum img1563, Vegas AOI border img2397, and empty Paris img1394](images/multi-aoi-test-cross-city.jpg)
+
+*Figure 16: Mixed 4-city gallery page (`gallery_seed = 42`). On `AOI_5_Khartoum_img1563`, 4-AOI lifts desert compound recovery from `0.476 → 0.755` (`R = 0.96`). On `AOI_2_Vegas_img2397`, the reference mask marks an AOI-edge strip empty (`0.0%` bldg) despite visible houses in RGB—both models accurately detect those unlabelled houses (an annotation-boundary artifact in SpaceNet 2).*
+
+![Direct comparison on canonical Paris held-out test tiles img1402, img1451, img1630, and img472 across #4, #41, and #42](images/multi-aoi-paris-comparison.jpg)
+
+*Figure 17: Identical four canonical Paris test tiles from Figures 3 and 8 (`a8145f16dfbe`), comparing `#4 WBCE`, `#41 Paris BCE+Dice`, and `#42 4-AOI BCE+Dice`. Multi-AOI training tightens precision on dense terraced Paris blocks (`img1402`, `P: 0.82 → 0.85`) and detached roofs (`img1451`: `0.785 → 0.796`, `P = 0.89`).*
+
+*Attribution:* Figures are rendered derivatives of SpaceNet 2 (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`) imagery and building footprints, CC BY-SA 4.0 (Van Etten, Lindenbaum & Bacastow, 2018).
+
 ## Distribution recommendation (handoff to issue #13)
 
-**Recommended public bundle for [issue #13](https://github.com/imharrisonking/canopy/issues/13): `ConvNeXt-Tiny U-Net (BCE+Dice)` (`spacenet2-convnext-tiny-unet-bce-dice`, epoch 29, `0.7263` test IoU @ `0.35` / `0.7260` @ default `0.50`), superseding the earlier `WBCE` checkpoint (`0.7180` @ `0.85`).**
+**Recommended public bundle for [issue #13](https://github.com/imharrisonking/canopy/issues/13): 4-AOI `ConvNeXt-Tiny U-Net (BCE+Dice)` (`spacenet2-convnext-tiny-unet-all4-bce-dice`, epoch 30, `0.8003` 4-AOI test IoU / `0.7330` Paris test IoU @ `0.45`, and `0.8003` / `0.7323` @ default `0.50`), superseding the earlier Paris-only checkpoints (`0.7263` #41 / `0.7180` #4).**
 
 | Model | Test IoU / Dice | `safetensors` | A10 GPU / CPU forward | Single-tile CPU CLI | Pretrained weight license | Role in Canopy |
 | --- | --- | ---: | ---: | ---: | --- | --- |
@@ -251,6 +335,30 @@ uv run --locked --extra workflows modal run -m workflows.backends.modal \
   --gallery-count 16 \
   --gallery-seed 42 \
   --candidates "Plain U-Net=runs/issue5-opt-eager-30ep/20261224T110908.035579Z-spacenet2-unet-opt-eager@0.65;EfficientNet-B0=runs/issue4-efficientnet-b0-30ep/20261225T094545.404176Z-spacenet2-efficientnet-b0-unet@0.75;ResNet-34=runs/issue4-resnet34-unet-30ep/20261224T224047.782366Z-spacenet2-resnet34-unet@0.75;ConvNeXt-Tiny=runs/issue4-convnext-tiny-30ep/20261225T094548.986593Z-spacenet2-convnext-tiny-unet@0.85;Swin-V2-Tiny=runs/issue4-swin-v2-t-30ep/20261225T094549.886241Z-spacenet2-swin-v2-t-unet@0.85;SegFormer-B0=runs/issue4-segformer-b0-30ep/20261224T224049.343489Z-spacenet2-segformer-b0@0.85"
+# 4. Reproduce multi-AOI (#42) 4-city preparation, training, threshold tuning, and cross-snapshot comparisons
+uv run --locked --extra workflows canopy-workflow download spacenet2-convnext-tiny-unet-all4-bce-dice
+uv run --locked --extra workflows modal run -m workflows.backends.modal \
+  --action prepare \
+  --dataset-name spacenet2-all4-1km \
+  --aois AOI_2_Vegas,AOI_3_Paris,AOI_4_Shanghai,AOI_5_Khartoum
+uv run --locked --extra workflows modal run --detach -m workflows.backends.modal \
+  --action train \
+  --manifest datasets/spacenet2-all4-1km/manifest.json \
+  --config spacenet2-convnext-tiny-unet-all4-bce-dice.toml \
+  --run-id issue42-convnext-tiny-all4-bce-dice-30ep
+uv run --locked --extra workflows modal run -m workflows.backends.modal \
+  --action evaluate \
+  --manifest datasets/spacenet2-all4-1km/manifest.json \
+  --run-path runs/issue42-convnext-tiny-all4-bce-dice-30ep/20261228T150255.276747Z-spacenet2-convnext-tiny-unet-all4-bce-dice \
+  --split validation \
+  --tune-threshold
+uv run --locked --extra workflows modal run -m workflows.backends.modal \
+  --action compare \
+  --manifest datasets/spacenet2-all4-1km/manifest.json \
+  --split test \
+  --run-id issue42-all4-test-comparison \
+  --allow-cross-snapshot \
+  --candidates "Paris-only (#41 @ 0.35)=runs/issue41-convnext-tiny-bce-dice-30ep/20261227T213512.160449Z-spacenet2-convnext-tiny-unet-bce-dice@0.35;4-AOI (#42 @ 0.45)=runs/issue42-convnext-tiny-all4-bce-dice-30ep/20261228T150255.276747Z-spacenet2-convnext-tiny-unet-all4-bce-dice@0.45;4-AOI (#42 @ 0.50)=runs/issue42-convnext-tiny-all4-bce-dice-30ep/20261228T150255.276747Z-spacenet2-convnext-tiny-unet-all4-bce-dice@0.50"
 ```
 
-Locally (CPU or CUDA), the same provider-neutral CLI runs `canopy evaluate --tune-threshold` and `canopy compare --manifest <manifest.json> --candidate "Label=runs/<run>@<thr>" ... --split test --device cpu --output-dir runs/compare-test`.
+Locally (CPU or CUDA), the same provider-neutral CLI runs `canopy evaluate --tune-threshold` and `canopy compare --manifest <manifest.json> --candidate "Label=runs/<run>@<thr>" ... --split test --device cpu --output-dir runs/compare-test` (adding `--allow-cross-snapshot` when comparing checkpoints trained on different snapshots).

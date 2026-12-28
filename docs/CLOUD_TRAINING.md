@@ -100,6 +100,7 @@ DeepSpeed **ZeRO is not a sensible default for this baseline**. ZeRO partitions 
 | **Full AOI `convnext-tiny-unet` (pretrained, 17.6 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (26)** | **0.7103 (@ 0.85)** | **0.8306** | **0.8170 / 0.8447** | **0.7180 (@ 0.85)** |
 | **Full AOI `convnext-tiny-unet-bce-dice` (#41, `bce_dice`)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (29)** | **0.7185 (@ 0.35) / 0.7179 (@ 0.50)** | **0.8362** | **0.8251 / 0.8476** | **0.7263 (@ 0.35) / 0.7260 (@ 0.50)** |
 | Full AOI `convnext-tiny-unet-bce-dice-aug` (#41, + photo/scale aug) | `a8145f16dfbe` | 802 / 200 / 146 | 30 (30) | 0.7151 (@ 0.35) / 0.7148 (@ 0.50) | 0.8339 | 0.8194 / 0.8489 | — (not selected on val) |
+| **4-AOI `convnext-tiny-unet-all4-bce-dice` (#42, Vegas+Paris+Shanghai+Khartoum)** | **`3dca3c79267c`** | **7,469 / 1,590 / 1,533** | **30 (30)** | **0.7936 (@ 0.45) / 0.7936 (@ 0.50)** | **0.8849** | **0.8753 / 0.8948** | **0.8003 4-AOI (`0.7330` Paris) @ 0.45** |
 | **Full AOI `swin-v2-t-unet` (pretrained, 29.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (20)** | **0.6982 (@ 0.85)** | **0.8223** | **0.8160 / 0.8286** | **0.7013 (@ 0.85)** |
 | **Full AOI `segformer-b0` (pretrained NC ref, 8.0 min)** | **`a8145f16dfbe`** | **802 / 200 / 146** | **30 (23)** | **0.6793 (@ 0.85)** | **0.8090** | **0.7740 / 0.8474** | **0.6913 (@ 0.85)** |
 
