@@ -193,7 +193,7 @@ With `ConvNeXt-Tiny U-Net (bce_dice, epoch 29)` frozen on validation, it was eva
 
 ## Multi-AOI scaling and cross-geography generalization (issue #42)
 
-Following the single-city Paris upgrades above, [issue #42](https://github.com/imharrisonking/canopy/issues/42) expanded training to **all four official SpaceNet 2 AOIs** (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`—**10,592 tiles**, 9.3× more training tiles than Paris alone) using the winning #41 recipe (`ConvNeXt-Tiny U-Net`, `bce_dice`, geometric flips/rotations only, 30 epochs, `seed = 42`, [`spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml)).
+Following the single-city Paris upgrades above, [issue #42](https://github.com/imharrisonking/canopy/issues/42) expanded training to **all four official SpaceNet 2 AOIs** (`AOI_2_Vegas`, `AOI_3_Paris`, `AOI_4_Shanghai`, `AOI_5_Khartoum`—**10,592 tiles**, 9.3× more training tiles than Paris alone) using the winning #41 recipe (`ConvNeXt-Tiny U-Net`, `bce_dice`, geometric flips/rotations only, 30 epochs, `seed = 42`, [`spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](../configs/experiments/spacenet2-convnext-tiny-unet-all4-bce-dice.toml)). For a narrative walkthrough of both #41 and #42, see [Tutorial 04: Loss Calibration and Multi-City Scaling Across SpaceNet 2](../tutorials/04-loss-calibration-and-multi-city-scaling.md).
 
 ### Frozen 4-AOI SpaceNet 2 snapshot (`spacenet2-all4-1km`)
 
