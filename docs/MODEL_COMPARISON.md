@@ -177,6 +177,20 @@ With `ConvNeXt-Tiny U-Net (bce_dice, epoch 29)` frozen on validation, it was eva
 - **Calibration solved:** Default `threshold = 0.50` now delivers **`0.7260` test IoU** (`P = 0.8417`, `R = 0.8408`), cutting false positives by `7.5%` (`936k → 866k` px) relative to #4's tuned `0.85` operating point, while validation-tuned `0.35` recovers `+50k` additional building pixels (`FN: 873k → 823k` px).
 - **Visual improvements & limits:** On `AOI_3_Paris_img1449`, `BCE+Dice` recovers the entire shaded half of the curved apartment roof (`0.689 → 0.795` IoU); on border sliver `img204`, it improves from `0.052 → 0.555`; on empty tile `img263`, it cuts spurious false positives by 33–37% (`5,515 → 3,461–3,688` px). Scope limits remain single seed (`42`) and single city (`AOI_3_Paris`); multi-AOI training moves to [issue #42](https://github.com/imharrisonking/canopy/issues/42).
 
+#### Building-rich held-out test gallery (pages 1–3, `gallery_seed = 42`)
+
+![Held-out test gallery page 3 comparing ConvNeXt-Tiny WBCE vs BCE+Dice on dense urban tiles img600, img689, img953, and img997](images/bce-dice-test-gallery-dense.jpg)
+
+*Figure 7: Dense urban/suburban held-out test tiles (17–21% building coverage). On `AOI_3_Paris_img997`, `BCE+Dice` recovers the large circular white dome roof almost completely missed by `WBCE` (`0.671 → 0.731` IoU, `+6.0 pp`), while also tightening precision on `img689` (`0.766 → 0.776`) and `img953` (`0.734 → 0.741`).*
+
+![Held-out test gallery page 2 comparing ConvNeXt-Tiny WBCE vs BCE+Dice on identical #4 reference tiles img1402, img1451, img1630, and img472](images/bce-dice-test-gallery-urban.jpg)
+
+*Figure 8: Same four held-out test tile IDs featured in Figure 3 (`img1402`, `img1451`, `img1630`, `img472`). `BCE+Dice @ 0.50` trims courtyard and house-halo false positives on `img1402` (`P: 0.82 → 0.84`) and `img1451` (`0.785 → 0.790`), and lifts rural `img1630` (`0.656 → 0.694`), while `WBCE` holds a slight edge on the shaded top-left strip of commercial `img472` (`0.876` vs `0.861`).*
+
+![Held-out test gallery page 1 comparing ConvNeXt-Tiny WBCE vs BCE+Dice on commercial and border tiles img1218, img1263, img1314, and img1359](images/bce-dice-test-gallery-commercial.jpg)
+
+*Figure 9: Commercial and mixed residential tiles (`img1314`, `img1359`, 19.5–20.0% building coverage) plus AOI border strips (`img1218`, `img1263`). On `img1314`, `BCE+Dice` recovers the entire striped rectangular warehouse roof (`0.753 → 0.821` IoU, `+6.8 pp`, `P = 0.94`), while `WBCE` retains a slight edge on the thin border strips.*
+
 ## Distribution recommendation (handoff to issue #13)
 
 **Recommended public bundle for [issue #13](https://github.com/imharrisonking/canopy/issues/13): `ConvNeXt-Tiny U-Net (BCE+Dice)` (`spacenet2-convnext-tiny-unet-bce-dice`, epoch 29, `0.7263` test IoU @ `0.35` / `0.7260` @ default `0.50`), superseding the earlier `WBCE` checkpoint (`0.7180` @ `0.85`).**
