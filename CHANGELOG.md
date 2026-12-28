@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/imharrisonking/canopy/compare/v0.5.0...v0.6.0) (2026-12-28)
+
+
+### Features
+
+* compare six CNN, ConvNeXt, and Vision Transformer architectures on SpaceNet 2 ([#40](https://github.com/imharrisonking/canopy/issues/40)) ([ae4176c](https://github.com/imharrisonking/canopy/commit/ae4176c40c7789ac3bf797d5126e0aba8a4e1695))
+* **training:** add BCE+Dice loss and photometric/scale augmentations ([#46](https://github.com/imharrisonking/canopy/issues/46)) ([289041c](https://github.com/imharrisonking/canopy/commit/289041c754cc7cada97480e7ad666e7781fe27b9))
+
 ## [0.5.0](https://github.com/imharrisonking/canopy/compare/v0.4.0...v0.5.0) (2026-12-24)
 
 
