@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
+import logging
 import math
 import os
 import shutil
@@ -67,6 +69,59 @@ DEFAULT_TEST_FRACTION = 0.15
 DEFAULT_SEED = 42
 DEFAULT_GALLERY_COUNT = 12
 _CHUNK_SIZE = 1024 * 1024
+_PREP_LOG_INTERVAL = 1000
+
+logger = logging.getLogger(__name__)
+
+
+def _prep_worker_count(task_count: int) -> int:
+    """Bound thread concurrency for snapshot file hashing and rasterization."""
+    return max(1, min(16, (os.cpu_count() or 4) * 4, task_count))
+
+
+def _write_prepared_samples(
+    jobs: Sequence[tuple[TileMetadata, str, str, SplitName, str]],
+    stage: Path,
+) -> list[SnapshotSample]:
+    """Write prepared images, labels, and masks deterministically in parallel."""
+    total = len(jobs)
+    if total <= 4:
+        return [
+            _write_prepared_sample(
+                tile,
+                stage,
+                aoi_name,
+                source_split,
+                split,
+                spatial_group_prefix=prefix,
+            )
+            for tile, aoi_name, source_split, split, prefix in jobs
+        ]
+    results: list[SnapshotSample] = []
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=_prep_worker_count(total),
+        thread_name_prefix="canopy-prepare",
+    ) as executor:
+        futures = [
+            executor.submit(
+                _write_prepared_sample,
+                tile,
+                stage,
+                aoi_name,
+                source_split,
+                split,
+                spatial_group_prefix=prefix,
+            )
+            for tile, aoi_name, source_split, split, prefix in jobs
+        ]
+        for completed, future in enumerate(
+            concurrent.futures.as_completed(futures), start=1
+        ):
+            results.append(future.result())
+            if completed % _PREP_LOG_INTERVAL == 0 or completed == total:
+                logger.info("Prepared %d/%d tiles", completed, total)
+    results.sort(key=lambda sample: sample["tile_id"])
+    return results
 
 
 def prepare_spacenet2(
@@ -182,12 +237,13 @@ def prepare_spacenet2(
     ) as temporary:
         stage = Path(temporary) / "snapshot"
         stage.mkdir()
-        samples = [
-            _write_prepared_sample(
-                tile, stage, aoi, source_split, assignments[tile.cell]
-            )
-            for tile in metadata
-        ]
+        samples = _write_prepared_samples(
+            [
+                (tile, aoi, source_split, assignments[tile.cell], "")
+                for tile in metadata
+            ],
+            stage,
+        )
         manifest = _build_manifest(aoi, image_crs, split_crs, preparation, samples)
         _write_snapshot_previews(manifest, stage, gallery_count, seed)
         (stage / "manifest.json").write_text(
@@ -320,6 +376,7 @@ def prepare_spacenet2_from_raw(
     ] = []
     for aoi in normalized_aois:
         pairs = pairs_by_aoi[aoi]
+        logger.info("Inspecting %d tile pairs for %s", len(pairs), aoi.value)
         image_crs, split_crs = resolve_snapshot_crs(pairs[0])
         if shared_image_crs is None:
             shared_image_crs = image_crs
@@ -339,6 +396,11 @@ def prepare_spacenet2_from_raw(
             assignments,
             aoi_quota if aoi_quota < len(metadata) else None,
             seed,
+        )
+        logger.info(
+            "Assigned spatial splits for %s (%d selected tiles)",
+            aoi.value,
+            len(selected),
         )
         planned_per_aoi.append((aoi, selected, assignments))
 
@@ -382,20 +444,18 @@ def prepare_spacenet2_from_raw(
     ) as temporary:
         stage = Path(temporary) / "snapshot"
         stage.mkdir()
-        samples: list[SnapshotSample] = []
-        for aoi, selected_tiles, assignments in planned_per_aoi:
-            for tile in selected_tiles:
-                samples.append(
-                    _write_prepared_sample(
-                        tile,
-                        stage,
-                        aoi.value,
-                        source_split,
-                        assignments[tile.cell],
-                        spatial_group_prefix=f"{aoi.value}:",
-                    )
-                )
-        samples.sort(key=lambda sample: sample["tile_id"])
+        prep_jobs = [
+            (
+                tile,
+                aoi.value,
+                source_split,
+                assignments[tile.cell],
+                f"{aoi.value}:",
+            )
+            for aoi, selected_tiles, assignments in planned_per_aoi
+            for tile in selected_tiles
+        ]
+        samples = _write_prepared_samples(prep_jobs, stage)
         manifest = _build_multi_aoi_manifest(
             aoi_names,
             shared_image_crs,
@@ -662,10 +722,24 @@ def _estimate_source_bytes(pairs: list[TileSource], planned_tiles: int) -> int:
     """Estimate combined source imagery and label bytes for ``planned_tiles``."""
     if not pairs or planned_tiles <= 0:
         return 0
-    total_bytes = sum(
-        pair.image_path.stat().st_size + pair.label_path.stat().st_size
-        for pair in pairs
-    )
+    if len(pairs) <= 4:
+        total_bytes = sum(
+            pair.image_path.stat().st_size + pair.label_path.stat().st_size
+            for pair in pairs
+        )
+    else:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=_prep_worker_count(len(pairs)),
+            thread_name_prefix="canopy-stat",
+        ) as executor:
+            total_bytes = sum(
+                executor.map(
+                    lambda pair: (
+                        pair.image_path.stat().st_size + pair.label_path.stat().st_size
+                    ),
+                    pairs,
+                )
+            )
     if planned_tiles >= len(pairs):
         return total_bytes
     return round(total_bytes * (planned_tiles / len(pairs)))

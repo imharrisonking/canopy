@@ -447,6 +447,7 @@ def test_train_resume_bundle_infer_and_compare_offline(tmp_path: Path) -> None:
     assert (compare_dir / "comparison-metrics.png").is_file()
     assert (compare_dir / "comparison-gallery-01.jpg").is_file()
     assert (compare_dir / "comparison-disagreements.jpg").is_file()
+    gc.collect()
 
 
 def test_cli_evaluate_rejects_tune_threshold_on_test(tmp_path: Path) -> None:
@@ -798,3 +799,4 @@ def test_multi_aoi_metrics_breakdown_and_cross_snapshot_compare(tmp_path: Path) 
         ]
     )
     assert parsed.allow_cross_snapshot is True
+    gc.collect()

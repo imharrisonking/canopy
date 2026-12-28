@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import math
+import os
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -29,6 +31,11 @@ def resolve_snapshot_crs(source: TileSource) -> tuple[CRS, CRS]:
         return source_crs, derive_metric_crs(source_crs, image.bounds)
 
 
+def _io_worker_count(task_count: int) -> int:
+    """Bound thread concurrency for parallel tile metadata/label inspection."""
+    return max(1, min(16, (os.cpu_count() or 4) * 4, task_count))
+
+
 def inspect_tiles_for_split(
     pairs: Sequence[TileSource],
     block_size_m: float,
@@ -36,10 +43,23 @@ def inspect_tiles_for_split(
     split_crs: CRS,
 ) -> list[TileMetadata]:
     """Validate RGB imagery and assign each tile to its centroid spatial block."""
-    return [
-        _inspect_tile_for_split(source, block_size_m, image_crs, split_crs)
-        for source in pairs
-    ]
+    if len(pairs) <= 4:
+        return [
+            _inspect_tile_for_split(source, block_size_m, image_crs, split_crs)
+            for source in pairs
+        ]
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=_io_worker_count(len(pairs)),
+        thread_name_prefix="canopy-inspect",
+    ) as executor:
+        return list(
+            executor.map(
+                lambda source: _inspect_tile_for_split(
+                    source, block_size_m, image_crs, split_crs
+                ),
+                pairs,
+            )
+        )
 
 
 def _inspect_tile_for_split(
@@ -162,9 +182,29 @@ def assign_spatial_splits(
             f"{len(cells)}. Use a broader subset or adjust --block-size-m."
         )
 
+    if len(metadata) <= 4:
+        tile_counts = {
+            tile.source.tile_id: _count_tile_annotations(tile.source.label_path)
+            for tile in metadata
+        }
+    else:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=_io_worker_count(len(metadata)),
+            thread_name_prefix="canopy-labels",
+        ) as executor:
+            counts_list = list(
+                executor.map(
+                    lambda tile: _count_tile_annotations(tile.source.label_path),
+                    metadata,
+                )
+            )
+        tile_counts = {
+            tile.source.tile_id: count
+            for tile, count in zip(metadata, counts_list, strict=True)
+        }
     cell_density = {
         cell: (
-            sum(_count_tile_annotations(tile.source.label_path) for tile in cell_tiles)
+            sum(tile_counts[tile.source.tile_id] for tile in cell_tiles)
             / len(cell_tiles)
         )
         for cell, cell_tiles in tiles_by_cell.items()
