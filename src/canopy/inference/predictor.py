@@ -29,6 +29,7 @@ from canopy.inference.config import (
     OUTPUT_GEOJSON_CRS,
     ArtifactProvenance,
     InferenceError,
+    resolve_regularization_override,
     validate_inference_settings,
 )
 from canopy.inference.tiling import predict_raster_windows
@@ -135,6 +136,8 @@ class FootprintPredictor:
         threshold: float | None = None,
         image_scale: float | None = None,
         min_area_m2: float | None = None,
+        regularize_polygons: bool | None = None,
+        regularize_tolerance_m: float | None = None,
         save_probabilities: bool = False,
         allow_heavy_local: bool = False,
     ) -> InferenceResult:
@@ -149,6 +152,14 @@ class FootprintPredictor:
             threshold: Optional probability threshold override.
             image_scale: Optional normalization divisor override.
             min_area_m2: Optional minimum polygon area filter in square metres.
+            regularize_polygons: Optional override to enable (``True``) or
+                disable (``False``) metric-UTM polygon simplification and
+                dominant-angle orthogonalization. ``None`` inherits the loaded
+                artifact's setting (defaulting to disabled). Raw ``mask.tif``
+                always stays pixel-exact.
+            regularize_tolerance_m: Optional Douglas-Peucker simplification
+                tolerance override in metres (local UTM). Requires polygon
+                regularization to be active.
             save_probabilities: Also write ``probabilities.tif`` (float32).
             allow_heavy_local: Bypass the local host RAM guard for huge CPU rasters.
 
@@ -156,6 +167,11 @@ class FootprintPredictor:
             Paths, summary statistics, latency, and provenance of the run.
         """
         started = time.perf_counter()
+        resolved_regularization = resolve_regularization_override(
+            self.artifact.settings.regularization,
+            regularize_polygons=regularize_polygons,
+            regularize_tolerance_m=regularize_tolerance_m,
+        )
         settings = replace(
             self.artifact.settings,
             tile_size=(
@@ -175,6 +191,7 @@ class FootprintPredictor:
                 if min_area_m2 is None
                 else min_area_m2
             ),
+            regularization=resolved_regularization,
         )
         validate_inference_settings(settings)
 
@@ -236,6 +253,7 @@ class FootprintPredictor:
             transform=prediction.transform,
             source_crs=prediction.crs,
             min_area_m2=settings.min_area_m2,
+            regularization=settings.regularization,
         )
         _write_json_atomic(vectorized.feature_collection, footprints_path)
 
@@ -245,6 +263,11 @@ class FootprintPredictor:
             band_order=settings.band_order,
             output_path=overlay_path_target,
             feature_count=vectorized.feature_count,
+            feature_collection=(
+                vectorized.feature_collection if vectorized.regularized else None
+            ),
+            source_crs=prediction.crs if vectorized.regularized else None,
+            transform=prediction.transform if vectorized.regularized else None,
         )
 
         elapsed_seconds = time.perf_counter() - started
@@ -273,6 +296,12 @@ class FootprintPredictor:
                 "tile_size": settings.tile_size,
                 "overlap": settings.overlap,
                 "min_area_m2": settings.min_area_m2,
+                "regularize_polygons": settings.regularization is not None,
+                "regularize_tolerance_m": (
+                    settings.regularization.simplify_tolerance_m
+                    if settings.regularization is not None
+                    else None
+                ),
             },
             "provenance": {
                 "artifact_format": self.artifact.provenance.artifact_format.value,
@@ -293,6 +322,14 @@ class FootprintPredictor:
                 "observed_pixel_count": observed_pixel_count,
                 "total_building_area_m2": round(vectorized.total_area_m2, 2),
                 "elapsed_seconds": round(elapsed_seconds, 3),
+                **(
+                    {
+                        "orthogonalized_feature_count": vectorized.orthogonalized_count,
+                        "simplified_only_feature_count": vectorized.simplified_only_count,
+                    }
+                    if vectorized.regularized
+                    else {}
+                ),
             },
             "outputs": {
                 "mask": mask_path.name,
@@ -343,6 +380,8 @@ def predict_geotiff(
     threshold: float | None = None,
     image_scale: float | None = None,
     min_area_m2: float | None = None,
+    regularize_polygons: bool | None = None,
+    regularize_tolerance_m: float | None = None,
     save_probabilities: bool = False,
     allow_heavy_local: bool = False,
     adapters: Sequence[InferenceArtifactAdapter] = DEFAULT_ARTIFACT_ADAPTERS,
@@ -359,6 +398,8 @@ def predict_geotiff(
         threshold=threshold,
         image_scale=image_scale,
         min_area_m2=min_area_m2,
+        regularize_polygons=regularize_polygons,
+        regularize_tolerance_m=regularize_tolerance_m,
         save_probabilities=save_probabilities,
         allow_heavy_local=allow_heavy_local,
     )

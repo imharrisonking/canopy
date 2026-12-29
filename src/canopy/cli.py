@@ -29,7 +29,9 @@ from canopy.inference.config import (
     DEFAULT_MIN_AREA_M2,
     DEFAULT_OVERLAP,
     DEFAULT_TILE_SIZE,
+    resolve_regularization_override,
 )
+from canopy.inference.regularize import DEFAULT_SIMPLIFY_TOLERANCE_M
 from canopy.resources import OVERRIDE_FLAG, ResourceGuardError
 from canopy.training.benchmark_policy import (
     DEFAULT_BENCHMARK_MEASURE_STEPS,
@@ -364,6 +366,8 @@ def _infer(args: argparse.Namespace) -> int:
             threshold=args.threshold,
             image_scale=args.image_scale,
             min_area_m2=args.min_area_m2,
+            regularize_polygons=args.regularize,
+            regularize_tolerance_m=args.regularize_tolerance_m,
             save_probabilities=bool(args.save_probabilities),
             allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
@@ -423,6 +427,11 @@ def _export_bundle(args: argparse.Namespace) -> int:
     try:
         if args.checksum_file is not None and args.archive is None:
             raise ValueError("--checksum-file requires --archive")
+        bundle_regularization = resolve_regularization_override(
+            None,
+            regularize_polygons=bool(args.regularize),
+            regularize_tolerance_m=args.regularize_tolerance_m,
+        )
         exported = export_inference_bundle(
             run_dir=args.run_dir,
             output_dir=args.output_dir,
@@ -430,6 +439,7 @@ def _export_bundle(args: argparse.Namespace) -> int:
             tile_size=args.tile_size,
             overlap=args.overlap,
             min_area_m2=args.min_area_m2,
+            regularization=bundle_regularization,
             model_card_path=args.model_card,
             notice_paths=tuple(args.notice_file or ()),
         )
@@ -886,6 +896,24 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"drop predicted polygons smaller than this area in m^2 (default: artifact config or {DEFAULT_MIN_AREA_M2:g})",
     )
     infer.add_argument(
+        "--regularize",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "simplify and orthogonalize predicted polygons in local UTM metres "
+            "(leaves mask.tif pixel-exact; default: inherit artifact config or disabled)"
+        ),
+    )
+    infer.add_argument(
+        "--regularize-tolerance-m",
+        type=float,
+        help=(
+            "maximum perpendicular deviation in metres for Douglas-Peucker "
+            "simplification during polygon regularization "
+            f"(requires regularization enabled; default: {DEFAULT_SIMPLIFY_TOLERANCE_M:g} m)"
+        ),
+    )
+    infer.add_argument(
         "--save-probabilities",
         action="store_true",
         help="also write blended float32 probabilities.tif in the source CRS",
@@ -935,6 +963,19 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_MIN_AREA_M2,
         help=f"default minimum polygon area filter recorded in bundle (default: {DEFAULT_MIN_AREA_M2:g})",
+    )
+    export_bundle.add_argument(
+        "--regularize",
+        action="store_true",
+        help="enable metric-UTM polygon regularization by default in the exported bundle",
+    )
+    export_bundle.add_argument(
+        "--regularize-tolerance-m",
+        type=float,
+        help=(
+            "default Douglas-Peucker simplification tolerance in metres recorded in "
+            f"the bundle (requires --regularize; default: {DEFAULT_SIMPLIFY_TOLERANCE_M:g} m)"
+        ),
     )
     export_bundle.add_argument(
         "--model-card",

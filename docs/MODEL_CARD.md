@@ -93,7 +93,7 @@ Measured in FP32 (`batch_size = 1`, `650 × 650` SpaceNet 2 tiles):
 1. **Merged touching or terraced roofs:** Because this model predicts a single binary foreground class (`0` background vs `1` building), adjacent or terraced structures separated by narrow gaps (observed in dense Paris blocks and Khartoum mud-brick compounds) often merge into a single connected polygon. Aggregate roof area remains accurate, but per-building counts should be treated as connected-component counts until boundary/contact targets land ([issue #7](https://github.com/imharrisonking/canopy/issues/7)).
 2. **Lower precision in arid/low-contrast settlements (`AOI_5_Khartoum`):** Khartoum represents 9.5% of training tiles and features sand-colored roofs that closely match unpaved alleys and courtyards, yielding `0.6933` test IoU (`0.790` precision, `0.850` recall).
 3. **Off-nadir facade displacement and shadows:** On tall or oblique commercial structures (notably in Shanghai), predictions can include thin strips of visible sunlit building facades or miss heavily shaded roof corners.
-4. **Unregularized pixel-staircase polygons:** `canopy infer` currently polygonizes the binary raster directly without orthogonal regularization ([issue #43](https://github.com/imharrisonking/canopy/issues/43)).
+4. **Unregularized pixel-staircase polygons by default:** The `v0.7.0` bundle defaults to raw pixel-grid polygonization to keep vector outputs raster-exact; pass `--regularize` (available in `canopy infer`, [issue #43](https://github.com/imharrisonking/canopy/issues/43)) for opt-in metric-UTM simplification and orthogonalization (`-92.9%` vertices, `-0.27%` area drift on held-out Paris test tiles).
 5. **Domain and radiometric shift:** The model was trained exclusively on ~0.3 m/px 11-bit WorldView-3 `PS-RGB` tiles from four cities. Performance is not guaranteed on different spatial resolutions (e.g., 1 m aerial or 10 m Sentinel-2), 8-bit heavily tone-mapped basemaps without matching `--image-scale`, snow-covered scenes, dense informal settlements, or heavy cloud cover.
 6. **Training-label boundary noise:** SpaceNet 2 contains occasional unlabelled buildings along AOI edges and active construction sites; visual audits confirm the model sometimes detects real structures missing from reference masks.
 7. **Single random seed:** Training used a single seed (`42`); multi-seed variance has not been measured.
@@ -105,7 +105,7 @@ Measured in FP32 (`batch_size = 1`, `650 × 650` SpaceNet 2 tiles):
 
 ## Compatibility and Usage
 
-- **Compatible Canopy versions:** `canopy-geo >= 0.7.0` with the optional `inference` extra (`safetensors>=0.5`, `torch>=2.15`, `torchvision>=0.24`, `transformers>=5.0`, plus core `rasterio`, `numpy`, `matplotlib`).
+- **Compatible Canopy versions:** `canopy-geo >= 0.7.0` with the optional `inference` extra (`safetensors>=0.5`, `torch>=2.15`, `torchvision>=0.24`, `transformers>=5.0`, plus core `rasterio`, `numpy`, `matplotlib`, and `shapely` for `--regularize`).
 - **Offline operation:** No AWS account, Modal credentials, or internet access is required at inference time. Checksum validation against `weights_sha256` runs automatically on every load.
 - **Download and run instructions:** See [Local inference](https://github.com/imharrisonking/canopy/blob/main/docs/INFERENCE.md#published-model-bundle) and the [Canopy README](https://github.com/imharrisonking/canopy/blob/main/README.md#local-tiled-geotiff-inference).
 

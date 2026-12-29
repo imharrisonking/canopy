@@ -10,6 +10,7 @@ dependencies = [
     "matplotlib>=3.10",
     "numpy>=2.2",
     "rasterio>=1.5",
+    "shapely>=2.0",
 ]
 
 [project.optional-dependencies]

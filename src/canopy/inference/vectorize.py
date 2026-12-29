@@ -20,6 +20,12 @@ from canopy.inference.config import (
     OUTPUT_GEOJSON_CRS,
     InferenceError,
 )
+from canopy.inference.regularize import (
+    PolygonRegularizationConfig,
+    RegularizationOutcome,
+    ensure_valid_geojson_geometry,
+    regularize_metric_geometry,
+)
 
 GEOJSON_CRS_OBJ = CRS.from_string(OUTPUT_GEOJSON_CRS)
 
@@ -33,12 +39,21 @@ class VectorizationResult:
         feature_count: Number of retained building footprint polygons.
         total_area_m2: Sum of retained polygon areas in square metres.
         metric_crs: Projected metre CRS used to measure polygon areas.
+        regularized: Whether metric-UTM polygon regularization was applied.
+        orthogonalized_count: Number of retained features whose exterior ring
+            was orthogonalized to its dominant angle (``0`` when unregularized).
+        simplified_only_count: Number of retained features that fell back to
+            topology-preserving simplification only (for example circular domes
+            or fidelity-guarded roofs).
     """
 
     feature_collection: dict[str, object]
     feature_count: int
     total_area_m2: float
     metric_crs: CRS
+    regularized: bool = False
+    orthogonalized_count: int = 0
+    simplified_only_count: int = 0
 
 
 def polygonize_mask(
@@ -48,13 +63,16 @@ def polygonize_mask(
     transform: Affine,
     source_crs: CRS,
     min_area_m2: float = 0.0,
+    regularization: PolygonRegularizationConfig | None = None,
 ) -> VectorizationResult:
     """Convert a binary building mask into RFC 7946 ``EPSG:4326`` polygons.
 
     Each connected building component (8-connected) is converted to a GeoJSON
-    polygon, measured in square metres in a local projected CRS, enriched with
-    ``area_m2``, ``mean_probability``, and ``pixel_count``, filtered by
-    ``min_area_m2``, and reprojected to ``EPSG:4326``.
+    polygon, projected to a local UTM metre CRS, optionally simplified and
+    orthogonalized when ``regularization`` is provided, measured for
+    ``area_m2`` from the final metric polygon, enriched with
+    ``mean_probability`` and ``pixel_count``, filtered by ``min_area_m2``, and
+    reprojected to RFC 7946 ``EPSG:4326``.
 
     Note that semantic segmentation masks do not separate touching buildings;
     adjacent predicted rooftops merge into a single polygon.
@@ -64,11 +82,14 @@ def polygonize_mask(
         probabilities: Blended building probabilities aligned to ``mask``.
         transform: Affine transform mapping pixel coordinates to ``source_crs``.
         source_crs: Coordinate reference system of ``mask``.
-        min_area_m2: Minimum polygon area in square metres to retain.
+        min_area_m2: Minimum final metric polygon area in square metres to
+            retain.
+        regularization: Optional validated metric-UTM polygon regularization
+            configuration. Pass ``None`` to emit raw raster-traced polygons.
 
     Returns:
-        RFC 7946 ``FeatureCollection``, feature count, total metric area, and
-        the metric CRS used for area calculation.
+        RFC 7946 ``FeatureCollection``, feature count, total metric area,
+        metric CRS, and regularization outcome counts.
     """
     height, width = mask.shape
     bounds = rasterio.transform.array_bounds(height, width, transform)
@@ -81,6 +102,8 @@ def polygonize_mask(
     features: list[dict[str, object]] = []
     total_area_m2 = 0.0
     feature_id = 0
+    orthogonalized_count = 0
+    simplified_only_count = 0
 
     for raw_geom, value in shapes(
         mask,
@@ -95,7 +118,15 @@ def polygonize_mask(
             if same_metric_crs
             else transform_geom(source_crs, metric_crs, raw_geom, precision=-1)
         )
-        area_m2 = _geometry_area_m2(metric_geom)
+        outcome: RegularizationOutcome | None = None
+        if regularization is not None:
+            reg_result = regularize_metric_geometry(metric_geom, regularization)
+            final_metric_geom = reg_result.geometry
+            outcome = reg_result.outcome
+        else:
+            final_metric_geom = metric_geom
+
+        area_m2 = _geometry_area_m2(final_metric_geom)
         if area_m2 < min_area_m2:
             continue
 
@@ -106,11 +137,21 @@ def polygonize_mask(
             transform=transform,
             inv_transform=inv_transform,
         )
-        geojson_geom = (
-            raw_geom
-            if same_geojson_crs
-            else transform_geom(source_crs, GEOJSON_CRS_OBJ, raw_geom, precision=7)
-        )
+        if regularization is not None:
+            reprojected = transform_geom(
+                metric_crs, GEOJSON_CRS_OBJ, final_metric_geom, precision=7
+            )
+            geojson_geom = ensure_valid_geojson_geometry(reprojected)
+            if outcome is RegularizationOutcome.ORTHOGONALIZED:
+                orthogonalized_count += 1
+            elif outcome is RegularizationOutcome.SIMPLIFIED:
+                simplified_only_count += 1
+        else:
+            geojson_geom = (
+                raw_geom
+                if same_geojson_crs
+                else transform_geom(source_crs, GEOJSON_CRS_OBJ, raw_geom, precision=7)
+            )
 
         feature_id += 1
         total_area_m2 += area_m2
@@ -137,6 +178,9 @@ def polygonize_mask(
         feature_count=len(features),
         total_area_m2=total_area_m2,
         metric_crs=metric_crs,
+        regularized=regularization is not None,
+        orthogonalized_count=orthogonalized_count,
+        simplified_only_count=simplified_only_count,
     )
 
 
