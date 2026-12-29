@@ -90,7 +90,8 @@ canopy/
 │   │   ├── config.py                  versioned `inference-config.json` schema, validation, and SHA-256 checks
 │   │   ├── adapters.py                `InferenceArtifactAdapter` protocol (`BundleArtifactAdapter`, `TrainingRunArtifactAdapter`, export)
 │   │   ├── tiling.py                  sliding-window scheduling and 2D raised-cosine seam blending
-│   │   ├── vectorize.py               mask polygonization, local-UTM metric area calculation, and RFC 7946 EPSG:4326 GeoJSON
+│   │   ├── regularize.py              opt-in local-UTM Douglas–Peucker simplification, dominant-angle orthogonalization, and validity guards
+│   │   ├── vectorize.py               mask polygonization, optional regularization, local-UTM area calculation, and RFC 7946 EPSG:4326 GeoJSON
 │   │   └── predictor.py               `FootprintPredictor` public API and `predict_geotiff` orchestrator
 │   ├── visualisation/                 deterministic QA maps, training curves, prediction galleries, and comparison figures
 │   │   ├── data.py                    RGB percentile stretch, coordinate/satellite split maps, and label QA galleries

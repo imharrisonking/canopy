@@ -35,6 +35,7 @@ from canopy.inference.config import (
     sha256_file,
     validate_inference_settings,
 )
+from canopy.inference.regularize import PolygonRegularizationConfig
 from canopy.models.registry import build_model
 from canopy.models.spec import model_spec_from_config
 from canopy.training.config import ExperimentConfig, validate_experiment_config
@@ -405,6 +406,7 @@ def export_inference_bundle(
     tile_size: int = DEFAULT_TILE_SIZE,
     overlap: int = DEFAULT_OVERLAP,
     min_area_m2: float = DEFAULT_MIN_AREA_M2,
+    regularization: PolygonRegularizationConfig | None = None,
     model_card_path: Path | None = None,
     notice_paths: Sequence[Path] = (),
 ) -> ExportedBundle:
@@ -418,6 +420,9 @@ def export_inference_bundle(
         tile_size: Default inference window size recorded in the bundle.
         overlap: Default inference window overlap recorded in the bundle.
         min_area_m2: Default minimum polygon area recorded in the bundle.
+        regularization: Optional default metric-UTM polygon regularization
+            configuration recorded in ``inference-config.json``. ``None``
+            records regularization as disabled by default.
         model_card_path: Optional Markdown model card copied into the bundle as
             ``MODEL_CARD.md``.
         notice_paths: Optional license or attribution files copied into the bundle
@@ -441,6 +446,7 @@ def export_inference_bundle(
         tile_size=tile_size,
         overlap=overlap,
         min_area_m2=min_area_m2,
+        regularization=regularization,
     )
     validate_inference_settings(exported_settings)
 

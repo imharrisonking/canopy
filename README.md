@@ -257,7 +257,7 @@ uv run --locked --extra inference canopy export-bundle \
   --output-dir models/paris-unet-baseline
 ```
 
-Inference writes a georeferenced `mask.tif` (`0/1/255` in the source CRS), RFC 7946 `footprints.geojson` (`EPSG:4326` with metric `area_m2`, `mean_probability`, and `pixel_count`), `quicklook-overlay.png`, and `inference-metadata.json`. See [Local inference](docs/INFERENCE.md) for adapter details, tiling/overlap blending, Python API usage, observed CPU latency, and QGIS inspection instructions.
+Inference writes a georeferenced `mask.tif` (`0/1/255` in the source CRS), RFC 7946 `footprints.geojson` (`EPSG:4326` with metric `area_m2`, `mean_probability`, and `pixel_count`), `quicklook-overlay.png`, and `inference-metadata.json`. Pass `--regularize` (with optional `--regularize-tolerance-m`, default `0.5 m`) to simplify and orthogonalize predicted polygons in local UTM metres while preserving curved roofs and keeping `mask.tif` pixel-exact (`-92.9%` vertices, `-0.27%` area drift on held-out Paris test tiles). See [Local inference](docs/INFERENCE.md) for adapter details, tiling/overlap blending, polygon regularization benchmarks, Python API usage, observed CPU latency, and QGIS inspection instructions.
 
 ## Releases
 

@@ -8,6 +8,16 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
+from canopy.inference.regularize import (
+    DEFAULT_ANGLE_SNAP_TOLERANCE_DEG,
+    DEFAULT_MAX_AREA_DRIFT_FRACTION,
+    DEFAULT_MIN_FIDELITY_IOU,
+    DEFAULT_MIN_RECTILINEAR_CONCENTRATION,
+    DEFAULT_MIN_RECTILINEAR_PERIMETER_FRACTION,
+    DEFAULT_SIMPLIFY_TOLERANCE_M,
+    PolygonRegularizationConfig,
+    validate_regularization_config,
+)
 from canopy.models.spec import (
     RGB_IN_CHANNELS,
     InputNormalization,
@@ -58,6 +68,9 @@ class InferenceSettings:
         tile_size: Sliding-window tile width and height in pixels.
         overlap: Pixel overlap between adjacent inference windows for blending.
         min_area_m2: Minimum polygon area in square metres retained in GeoJSON.
+        regularization: Optional metric-UTM polygon regularization settings.
+            ``None`` disables regularization and preserves raw pixel-grid
+            polygons from ``rasterio.features.shapes``.
     """
 
     model: ModelSpec
@@ -67,6 +80,7 @@ class InferenceSettings:
     tile_size: int = DEFAULT_TILE_SIZE
     overlap: int = DEFAULT_OVERLAP
     min_area_m2: float = DEFAULT_MIN_AREA_M2
+    regularization: PolygonRegularizationConfig | None = None
 
     @property
     def architecture(self) -> ModelArchitecture:
@@ -164,6 +178,72 @@ def validate_inference_settings(settings: InferenceSettings) -> None:
         raise InferenceError("overlap must satisfy 0 <= overlap < tile_size")
     if not math.isfinite(settings.min_area_m2) or settings.min_area_m2 < 0.0:
         raise InferenceError("min_area_m2 must be a finite non-negative number")
+    if settings.regularization is not None:
+        try:
+            validate_regularization_config(settings.regularization)
+        except ValueError as exc:
+            raise InferenceError(str(exc)) from exc
+
+
+def resolve_regularization_override(
+    base: PolygonRegularizationConfig | None,
+    *,
+    regularize_polygons: bool | None,
+    regularize_tolerance_m: float | None,
+) -> PolygonRegularizationConfig | None:
+    """Resolve CLI or Python-API regularization overrides against an artifact default.
+
+    Applies ``DEFAULT_SIMPLIFY_TOLERANCE_M`` once at this external boundary when
+    regularization is enabled without an explicit tolerance. Fails fast if a
+    tolerance override is supplied while regularization is disabled so callers
+    never get a silent no-op.
+
+    Args:
+        base: Artifact-level regularization config, or ``None`` if disabled.
+        regularize_polygons: ``True`` to enable, ``False`` to disable, or
+            ``None`` to inherit ``base``.
+        regularize_tolerance_m: Optional Douglas-Peucker simplification
+            tolerance override in metres (local UTM).
+
+    Returns:
+        Resolved ``PolygonRegularizationConfig`` when active, or ``None`` when
+        regularization is disabled.
+
+    Raises:
+        InferenceError: If ``regularize_tolerance_m`` is provided while
+            regularization is disabled, or if the tolerance is invalid.
+    """
+    enabled = (base is not None) if regularize_polygons is None else regularize_polygons
+    if not enabled:
+        if regularize_tolerance_m is not None:
+            raise InferenceError(
+                "regularize_tolerance_m requires polygon regularization to be enabled "
+                "(pass --regularize or set regularize_polygons=True)"
+            )
+        return None
+
+    tolerance_m = (
+        regularize_tolerance_m
+        if regularize_tolerance_m is not None
+        else (
+            base.simplify_tolerance_m
+            if base is not None
+            else DEFAULT_SIMPLIFY_TOLERANCE_M
+        )
+    )
+    try:
+        if base is not None:
+            return PolygonRegularizationConfig(
+                simplify_tolerance_m=tolerance_m,
+                angle_snap_tolerance_deg=base.angle_snap_tolerance_deg,
+                min_rectilinear_concentration=base.min_rectilinear_concentration,
+                min_rectilinear_perimeter_fraction=base.min_rectilinear_perimeter_fraction,
+                min_fidelity_iou=base.min_fidelity_iou,
+                max_area_drift_fraction=base.max_area_drift_fraction,
+            )
+        return PolygonRegularizationConfig(simplify_tolerance_m=tolerance_m)
+    except ValueError as exc:
+        raise InferenceError(str(exc)) from exc
 
 
 def inference_settings_to_bundle_dict(
@@ -208,6 +288,19 @@ def inference_settings_to_bundle_dict(
             "tile_size": settings.tile_size,
             "overlap": settings.overlap,
             "min_area_m2": settings.min_area_m2,
+            "regularize_polygons": settings.regularization is not None,
+            **(
+                {
+                    "regularize_tolerance_m": settings.regularization.simplify_tolerance_m,
+                    "regularize_angle_snap_tolerance_deg": settings.regularization.angle_snap_tolerance_deg,
+                    "regularize_min_rectilinear_concentration": settings.regularization.min_rectilinear_concentration,
+                    "regularize_min_rectilinear_perimeter_fraction": settings.regularization.min_rectilinear_perimeter_fraction,
+                    "regularize_min_fidelity_iou": settings.regularization.min_fidelity_iou,
+                    "regularize_max_area_drift_fraction": settings.regularization.max_area_drift_fraction,
+                }
+                if settings.regularization is not None
+                else {}
+            ),
         },
         "provenance": provenance_payload,
     }
@@ -282,6 +375,66 @@ def parse_bundle_config(
     min_area_m2 = _require_float(
         inference, "min_area_m2", source_path, default=DEFAULT_MIN_AREA_M2
     )
+    regularize_polygons = _require_bool(
+        inference, "regularize_polygons", source_path, default=False
+    )
+    regularization: PolygonRegularizationConfig | None = None
+    if regularize_polygons:
+        try:
+            regularization = PolygonRegularizationConfig(
+                simplify_tolerance_m=_require_float(
+                    inference,
+                    "regularize_tolerance_m",
+                    source_path,
+                    default=DEFAULT_SIMPLIFY_TOLERANCE_M,
+                ),
+                angle_snap_tolerance_deg=_require_float(
+                    inference,
+                    "regularize_angle_snap_tolerance_deg",
+                    source_path,
+                    default=DEFAULT_ANGLE_SNAP_TOLERANCE_DEG,
+                ),
+                min_rectilinear_concentration=_require_float(
+                    inference,
+                    "regularize_min_rectilinear_concentration",
+                    source_path,
+                    default=DEFAULT_MIN_RECTILINEAR_CONCENTRATION,
+                ),
+                min_rectilinear_perimeter_fraction=_require_float(
+                    inference,
+                    "regularize_min_rectilinear_perimeter_fraction",
+                    source_path,
+                    default=DEFAULT_MIN_RECTILINEAR_PERIMETER_FRACTION,
+                ),
+                min_fidelity_iou=_require_float(
+                    inference,
+                    "regularize_min_fidelity_iou",
+                    source_path,
+                    default=DEFAULT_MIN_FIDELITY_IOU,
+                ),
+                max_area_drift_fraction=_require_float(
+                    inference,
+                    "regularize_max_area_drift_fraction",
+                    source_path,
+                    default=DEFAULT_MAX_AREA_DRIFT_FRACTION,
+                ),
+            )
+        except ValueError as exc:
+            raise InferenceError(f"{exc}: {source_path}") from exc
+    else:
+        for key in (
+            "regularize_tolerance_m",
+            "regularize_angle_snap_tolerance_deg",
+            "regularize_min_rectilinear_concentration",
+            "regularize_min_rectilinear_perimeter_fraction",
+            "regularize_min_fidelity_iou",
+            "regularize_max_area_drift_fraction",
+        ):
+            raw_val = inference.get(key)
+            if raw_val is not None and (
+                isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+            ):
+                raise InferenceError(f"{key} must be a number in {source_path}")
 
     settings = InferenceSettings(
         model=model_spec,
@@ -291,6 +444,7 @@ def parse_bundle_config(
         tile_size=tile_size,
         overlap=overlap,
         min_area_m2=min_area_m2,
+        regularization=regularization,
     )
     validate_inference_settings(settings)
 
@@ -341,6 +495,19 @@ def _require_float(
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise InferenceError(f"{key} must be a number in {source_path}")
     return float(value)
+
+
+def _require_bool(
+    mapping: dict[str, object],
+    key: str,
+    source_path: Path,
+    *,
+    default: bool,
+) -> bool:
+    value = mapping.get(key, default)
+    if not isinstance(value, bool):
+        raise InferenceError(f"{key} must be a boolean in {source_path}")
+    return value
 
 
 def _require_int_tuple(

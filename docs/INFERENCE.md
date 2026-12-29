@@ -104,6 +104,7 @@ uv run --locked --extra inference canopy export-bundle \
 | **Threshold** | Foreground probability threshold defaults to the artifact's saved validation threshold (`0.45` for the published 4-AOI `ConvNeXt-Tiny` bundle; `0.5` for the Paris baseline), overridable via `--threshold`. |
 | **Nodata** | Pixels where `rasterio` `dataset_mask() == 0` are preserved as `255` in `mask.tif` (`0` background, `1` building, `255` nodata) and `NaN` in optional `probabilities.tif`. |
 | **Output CRS & vectors** | `mask.tif` (uint8, DEFLATE) and optional `probabilities.tif` (float32, DEFLATE) stay on the **exact input CRS, affine transform, and grid**. `footprints.geojson` is written in RFC 7946 **`EPSG:4326`** with per-polygon `area_m2` always measured in the **local UTM zone** (avoiding Web Mercator `EPSG:3857` area distortion), plus `mean_probability` and `pixel_count`. |
+| **Polygon regularization** | Opt-in via `--regularize` (or `regularize_polygons: true` in bundle config). Runs in the **local UTM zone** (topology-preserving Douglas–Peucker simplification + 4-fold dominant-angle orthogonalization with graceful fallback for circular/curved roofs), computes `area_m2` from the final metric polygon, enforces valid RFC 7946 rings, and leaves `mask.tif` pixel-exact. |
 | **Area noise filtering** | `--min-area-m2` filters small polygons out of `footprints.geojson` while keeping `mask.tif` pixel-exact. |
 
 > **Semantic mask merging caveat:** Because the baseline is a binary foreground
@@ -111,6 +112,108 @@ uv run --locked --extra inference canopy export-bundle \
 > masks touch are polygonized into a single connected footprint. Keep this in
 > mind when counting individual roofs; instance separation via boundary targets
 > is tracked in [issue #7](https://github.com/imharrisonking/canopy/issues/7).
+
+## Optional polygon regularization (`--regularize`)
+
+Raw raster-to-vector polygonization (`rasterio.features.shapes`) traces every
+pixel edge, producing staircased footprints with >100 redundant vertices even
+when the underlying mask is clean. Passing `--regularize` to `canopy infer` (or
+baking `--regularize` into a bundle with `canopy export-bundle`) activates an
+opt-in metric-UTM post-processing pass in
+`src/canopy/inference/regularize.py` while leaving `mask.tif` pixel-exact:
+
+```sh
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/canopy-convnext-v1 \
+  --output-dir runs/infer-paris-img1648-reg \
+  --device cpu \
+  --min-area-m2 10 \
+  --regularize \
+  --regularize-tolerance-m 0.5
+```
+
+Pass `--no-regularize` on `canopy infer` to override a bundle that enables
+regularization by default. Existing `v0.7.0` bundles omit `regularize_polygons`
+in `inference-config.json` and remain unregularized unless `--regularize` is
+passed.
+
+### How it works and what each parameter means
+
+Each extracted polygon (exterior ring and any interior courtyard holes) is
+projected into the tile's local UTM metre CRS and processed with a validated
+`PolygonRegularizationConfig`:
+
+1. **Topology-preserving Douglas–Peucker simplification (`simplify_tolerance_m`, default `0.5` m):**
+   Collapses pixel-grid staircasing up to the maximum perpendicular deviation
+   in metres without creating self-intersections. On ~0.3 m/px WorldView-3
+   imagery, `0.5 m` (~1.5 pixels) removes single-pixel staircasing while
+   retaining real architectural recesses; it also sets the step-merge threshold
+   for consecutive parallel wall segments.
+2. **Rectilinearity check (`min_rectilinear_concentration = 0.45`, `min_rectilinear_perimeter_fraction = 0.65`):**
+   Computes the edge-length-weighted 4-fold circular resultant `R4 = |Σ L_i exp(i 4 α_i)| / Σ L_i`
+   (which equals `1.0` for exact orthogonal shapes and approaches `0.0` for
+   circles, domes, triangles, and regular `n`-gons with `n >= 5`) and the
+   fraction of perimeter aligned within `angle_snap_tolerance_deg` (default
+   `15°`) of the dominant orthogonal axes (`θ`, `θ + 90°`). Curved or circular
+   roofs (such as domes) fall back gracefully to the smooth topology-preserving
+   simplified polygon instead of being distorted into boxes.
+3. **Dominant-angle orthogonalization & diagonal preservation (`angle_snap_tolerance_deg = 15.0°`):**
+   Rotates rectilinear rings around their centroid into the dominant frame,
+   snaps near-axis edges to exact horizontal/vertical lines, closes tiny
+   Douglas–Peucker / raster corner-cut bevels into sharp 90° corners, preserves
+   longer diagonal wings/chamfers angled beyond `±15°`, and subtracts
+   regularized courtyard holes cleanly.
+4. **Validity, fidelity, and RFC 7946 guards (`min_fidelity_iou = 0.70`, `max_area_drift_fraction = 0.25`):**
+   Rejects any orthogonalized candidate that breaks validity, drifts in area
+   beyond 25%, or drops below `0.70` IoU against the raw metric polygon,
+   falling back to the valid simplified polygon. Final `area_m2` is measured on
+   the regularized metric polygon, and `EPSG:4326` output rings are repaired
+   and RFC 7946 oriented (CCW exterior, CW holes) after coordinate rounding.
+   When regularization is active, `quicklook-overlay.png` draws the crisp
+   vector polygon outlines over the pixel-exact green raster mask fill.
+
+### Held-out Paris quantitative benchmark (`a8145f16dfbe`)
+
+Evaluated across all **146 held-out `AOI_3_Paris` test tiles** (snapshot
+`a8145f16dfbe`, `canopy-convnext-v1` `v0.7.0`, `threshold = 0.45`, local 2-vCPU
+Linux `x86_64` host for vectorization timing):
+
+| Setting (`min_area_m2 = 0.0`) | IoU vs Raw Mask | IoU vs SpaceNet Ref (Δ) | Total Area Drift | Mean / Median Vertices (Δ) | GeoJSON Size, 146 Tiles (Δ) | CPU Post-Proc ms/tile (Overhead) | Invalid / Winding Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Raw pixel-grid (`--no-regularize`) | `1.0000` | `0.7330` (`+0.00 pp`) | `0.00%` | `137.5 / 114` (—) | `24.96 MB` (—) | `34.6 ms` (—) | `1 / 0` |
+| Regularized (`0.3 m`) | `0.9747` | `0.7296` (`-0.34 pp`) | `+0.30%` | `15.6 / 13` (`-88.6%`) | `3.34 MB` (`-86.6%`) | `46.8 ms` (`+12.2 ms`) | `0 / 0` |
+| **Regularized (`0.5 m`, default)** | **`0.9577`** | **`0.7276` (`-0.54 pp`)** | **`-0.27%`** | **`9.8 / 8` (`-92.9%`)** | **`2.39 MB` (`-90.4%`)** | **`65.3 ms` (`+30.7 ms`)** | **`0 / 0`** |
+| Regularized (`0.75 m`) | `0.9344` | `0.7221` (`-1.09 pp`) | `-1.95%` | `7.4 / 6` (`-94.6%`) | `2.00 MB` (`-92.0%`) | `54.2 ms` (`+19.7 ms`) | `0 / 0` |
+
+- With roof-scale noise filtering (`min_area_m2 = 10.0`), `0.5 m` regularization
+  tracks the same trade-off: `0.9556` IoU vs raw mask, `0.7272` (`-0.56 pp`) vs
+  SpaceNet reference, `-0.26%` area drift, `149.5 / 122` → `10.4 / 9` vertices
+  (`-93.1%`), `24.58 MB` → `2.25 MB` GeoJSON (`-90.9%`), `+35.0 ms/tile` mean
+  CPU overhead, and `0` invalid geometries or RFC 7946 winding errors across
+  all `1,864` retained polygons (fixing the `1` invalid self-touching raw
+  component produced by 8-connected raster tracing).
+- `0.5 m` is the clear default sweet spot: `0.75 m` gains only `1.7 pp` more
+  vertex reduction while multiplying area drift 7× (`-0.27%` → `-1.95%`) and
+  doubling reference IoU loss (`-0.54 pp` → `-1.09 pp`).
+- On `AOI_3_Paris_img997`, the large circular white dome roof (`1,219 m²`)
+  falls back gracefully to smooth simplification (`314` → `19` vertices,
+  `+0.10%` area drift) rather than being squared off, while neighboring
+  rectilinear blocks orthogonalize cleanly.
+
+![Before and after polygon regularization on held-out Paris test tiles img997, img689, and img600](images/paris-regularization-comparison.jpg)
+
+Side-by-side crops comparing raw pixel-grid polygons (middle, yellow outlines
+with red vertex markers) against `0.5 m` regularized footprints (right, green
+outlines with red vertices) on held-out SpaceNet 2 Paris test tiles
+(`a8145f16dfbe`, `canopy-convnext-v1` `v0.7.0`, `threshold = 0.45`,
+`min_area_m2 = 10`). Top: `AOI_3_Paris_img997` preserves the circular white
+dome roof smoothly (`314 → 19` vertices) while straightening adjacent
+rectilinear wings. Middle & bottom: `AOI_3_Paris_img689` (`-95.6%` vertices)
+and `AOI_3_Paris_img600` (`-92.9%` vertices) collapse dense staircasing into
+clean rotated rooflines. Derived from SpaceNet 2 `AOI_3_Paris` imagery, CC
+BY-SA 4.0 (Van Etten, Lindenbaum & Bacastow, 2018,
+`https://arxiv.org/abs/1807.01232`).
 
 ## Reproducible CLI example and observed CPU latency
 
@@ -181,13 +284,20 @@ result = predictor.predict_geotiff(
     ),
     Path("runs/infer-paris-img1648"),
     min_area_m2=10.0,
+    regularize_polygons=True,
+    regularize_tolerance_m=0.5,
 )
 print(result.feature_count, result.total_building_area_m2, result.footprints_path)
 ```
+
+For full control over orthogonalization thresholds (angle snap cone, 4-fold
+rectilinearity concentration, IoU/area fidelity guards), construct
+`PolygonRegularizationConfig` from `canopy.inference.regularize` and pass it to
+`polygonize_mask(...)` directly.
 
 ## Inspecting outputs in QGIS
 
 1. Open QGIS and drag in the source RGB GeoTIFF (`SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif`).
 2. Add `mask.tif` above it; set **Transparency → Additional no data value** to `255` and style value `1` as semi-transparent green (and `0` as transparent) to verify pixel-grid alignment against roof edges.
-3. Add `footprints.geojson` on top (QGIS reprojects `EPSG:4326` on the fly if your project uses UTM); style with a transparent fill and bright yellow outline (`0.4 mm`).
+3. Add `footprints.geojson` on top (QGIS reprojects `EPSG:4326` on the fly if your project uses UTM); style with a transparent fill and bright yellow outline (`0.4 mm`). Passing `--regularize` produces valid, RFC-7946-oriented polygons with ~93% fewer vertices and crisp roof edges for CAD/GIS inspection.
 4. Open the attribute table of `footprints.geojson` to sort or filter polygons by `area_m2` and `mean_probability`, and inspect dense blocks where touching predictions merge adjacent buildings.
