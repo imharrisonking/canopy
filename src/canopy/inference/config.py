@@ -9,6 +9,11 @@ from enum import StrEnum
 from pathlib import Path
 
 from canopy.inference.regularize import (
+    DEFAULT_ANGLE_SNAP_TOLERANCE_DEG,
+    DEFAULT_MAX_AREA_DRIFT_FRACTION,
+    DEFAULT_MIN_FIDELITY_IOU,
+    DEFAULT_MIN_RECTILINEAR_CONCENTRATION,
+    DEFAULT_MIN_RECTILINEAR_PERIMETER_FRACTION,
     DEFAULT_SIMPLIFY_TOLERANCE_M,
     PolygonRegularizationConfig,
     validate_regularization_config,
@@ -285,7 +290,14 @@ def inference_settings_to_bundle_dict(
             "min_area_m2": settings.min_area_m2,
             "regularize_polygons": settings.regularization is not None,
             **(
-                {"regularize_tolerance_m": settings.regularization.simplify_tolerance_m}
+                {
+                    "regularize_tolerance_m": settings.regularization.simplify_tolerance_m,
+                    "regularize_angle_snap_tolerance_deg": settings.regularization.angle_snap_tolerance_deg,
+                    "regularize_min_rectilinear_concentration": settings.regularization.min_rectilinear_concentration,
+                    "regularize_min_rectilinear_perimeter_fraction": settings.regularization.min_rectilinear_perimeter_fraction,
+                    "regularize_min_fidelity_iou": settings.regularization.min_fidelity_iou,
+                    "regularize_max_area_drift_fraction": settings.regularization.max_area_drift_fraction,
+                }
                 if settings.regularization is not None
                 else {}
             ),
@@ -366,29 +378,63 @@ def parse_bundle_config(
     regularize_polygons = _require_bool(
         inference, "regularize_polygons", source_path, default=False
     )
-    raw_tolerance = inference.get("regularize_tolerance_m")
-    regularize_tolerance_m: float | None = None
-    if raw_tolerance is not None:
-        if isinstance(raw_tolerance, bool) or not isinstance(
-            raw_tolerance, (int, float)
-        ):
-            raise InferenceError(
-                f"regularize_tolerance_m must be a number in {source_path}"
-            )
-        regularize_tolerance_m = float(raw_tolerance)
-
     regularization: PolygonRegularizationConfig | None = None
     if regularize_polygons:
         try:
             regularization = PolygonRegularizationConfig(
-                simplify_tolerance_m=(
-                    DEFAULT_SIMPLIFY_TOLERANCE_M
-                    if regularize_tolerance_m is None
-                    else regularize_tolerance_m
-                )
+                simplify_tolerance_m=_require_float(
+                    inference,
+                    "regularize_tolerance_m",
+                    source_path,
+                    default=DEFAULT_SIMPLIFY_TOLERANCE_M,
+                ),
+                angle_snap_tolerance_deg=_require_float(
+                    inference,
+                    "regularize_angle_snap_tolerance_deg",
+                    source_path,
+                    default=DEFAULT_ANGLE_SNAP_TOLERANCE_DEG,
+                ),
+                min_rectilinear_concentration=_require_float(
+                    inference,
+                    "regularize_min_rectilinear_concentration",
+                    source_path,
+                    default=DEFAULT_MIN_RECTILINEAR_CONCENTRATION,
+                ),
+                min_rectilinear_perimeter_fraction=_require_float(
+                    inference,
+                    "regularize_min_rectilinear_perimeter_fraction",
+                    source_path,
+                    default=DEFAULT_MIN_RECTILINEAR_PERIMETER_FRACTION,
+                ),
+                min_fidelity_iou=_require_float(
+                    inference,
+                    "regularize_min_fidelity_iou",
+                    source_path,
+                    default=DEFAULT_MIN_FIDELITY_IOU,
+                ),
+                max_area_drift_fraction=_require_float(
+                    inference,
+                    "regularize_max_area_drift_fraction",
+                    source_path,
+                    default=DEFAULT_MAX_AREA_DRIFT_FRACTION,
+                ),
             )
         except ValueError as exc:
             raise InferenceError(f"{exc}: {source_path}") from exc
+    else:
+        for key in (
+            "regularize_tolerance_m",
+            "regularize_angle_snap_tolerance_deg",
+            "regularize_min_rectilinear_concentration",
+            "regularize_min_rectilinear_perimeter_fraction",
+            "regularize_min_fidelity_iou",
+            "regularize_max_area_drift_fraction",
+        ):
+            raw_val = inference.get(key)
+            if raw_val is not None and (
+                isinstance(raw_val, bool) or not isinstance(raw_val, (int, float))
+            ):
+                raise InferenceError(f"{key} must be a number in {source_path}")
 
     settings = InferenceSettings(
         model=model_spec,

@@ -302,6 +302,11 @@ class FootprintPredictor:
                     if settings.regularization is not None
                     else None
                 ),
+                **(
+                    {"regularization": settings.regularization.to_config_dict()}
+                    if settings.regularization is not None
+                    else {}
+                ),
             },
             "provenance": {
                 "artifact_format": self.artifact.provenance.artifact_format.value,

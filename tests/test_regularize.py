@@ -14,7 +14,7 @@ from rasterio.crs import CRS
 from rasterio.features import rasterize, shapes
 from rasterio.transform import from_origin
 from shapely.affinity import rotate
-from shapely.geometry import LinearRing, Polygon, mapping, shape
+from shapely.geometry import LinearRing, MultiPolygon, Polygon, mapping, shape
 from torch import Tensor, nn
 
 from canopy.cli import build_parser
@@ -253,6 +253,98 @@ def test_regularize_prevents_self_intersections_on_invalid_and_pinched_inputs() 
     poly_pinched = shape(res_pinched.geometry)
     assert poly_pinched.is_valid
     assert poly_pinched.area > 0.0
+
+
+def test_regularize_preserves_all_parts_of_corner_touching_8_connected_roofs() -> None:
+    """Two roofs touching at a single pixel corner must both survive repair as a MultiPolygon."""
+    mask = np.zeros((100, 100), dtype=np.uint8)
+    # Two rectangular buildings touching diagonally at exactly one pixel corner (50, 50).
+    mask[20:50, 20:50] = 1  # 30x30 px = 9x9 m = 81 m^2
+    mask[50:74, 50:74] = 1  # 24x24 px = 7.2x7.2 m = 51.84 m^2
+    transform = from_origin(450000.0, 5410100.0, 0.3, 0.3)
+    probs = np.where(mask == 1, 0.9, 0.05).astype(np.float32)
+
+    extracted = [
+        geom
+        for geom, val in shapes(
+            mask, mask=mask == 1, connectivity=8, transform=transform
+        )
+        if int(val) == 1
+    ]
+    # rasterio connectivity=8 traces corner-touching roofs as a single self-touching Polygon.
+    assert len(extracted) == 1
+    assert not shape(extracted[0]).is_valid
+
+    reg = regularize_metric_geometry(extracted[0], PolygonRegularizationConfig())
+    reg_geom = shape(reg.geometry)
+    assert reg_geom.is_valid
+    assert isinstance(reg_geom, MultiPolygon)
+    assert len(reg_geom.geoms) == 2
+    expected_area = (30 * 0.3) ** 2 + (24 * 0.3) ** 2
+    assert reg_geom.area == pytest.approx(expected_area, rel=0.02)
+
+    # Also verify full polygonize_mask preserves both parts and accurate combined area_m2.
+    vec = polygonize_mask(
+        mask,
+        probs,
+        transform=transform,
+        source_crs=CRS.from_epsg(32631),
+        regularization=PolygonRegularizationConfig(),
+    )
+    assert vec.feature_count == 1
+    assert vec.total_area_m2 == pytest.approx(expected_area, rel=0.02)
+    feature = vec.feature_collection["features"][0]
+    assert isinstance(feature, dict)
+    geom_wgs84 = shape(feature["geometry"])
+    assert geom_wgs84.is_valid
+    assert isinstance(geom_wgs84, MultiPolygon)
+    assert len(geom_wgs84.geoms) == 2
+
+
+def test_export_bundle_round_trips_full_regularization_config(tmp_path: Path) -> None:
+    """Exporting a bundle with custom PolygonRegularizationConfig preserves all six fields."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    save_best_model(UNet(in_channels=3, base_channels=4), run_dir / "best_model.pt")
+    (run_dir / "resolved-config.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "experiment": {"name": "reg-roundtrip", "seed": 42},
+                "model": {"architecture": "unet", "base_channels": 4},
+                "dataset": {
+                    "image_scale": 2047.0,
+                    "block_size_m": 5000.0,
+                    "batch_size": 1,
+                    "num_workers": 0,
+                    "augment": False,
+                },
+                "training": {
+                    "epochs": 1,
+                    "optimizer": "adamw",
+                    "loss": "weighted_bce_with_logits",
+                    "learning_rate": 0.001,
+                    "weight_decay": 0.0001,
+                    "positive_weight": 10.0,
+                    "threshold": 0.5,
+                    "checkpoint_interval": 1,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom = PolygonRegularizationConfig(
+        simplify_tolerance_m=0.35,
+        angle_snap_tolerance_deg=18.0,
+        min_rectilinear_concentration=0.55,
+        min_rectilinear_perimeter_fraction=0.72,
+        min_fidelity_iou=0.92,
+        max_area_drift_fraction=0.12,
+    )
+    bundle_dir = tmp_path / "bundle-custom-reg"
+    export_inference_bundle(run_dir, bundle_dir, regularization=custom)
+    loaded = load_inference_artifact(bundle_dir, device=torch.device("cpu"))
+    assert loaded.settings.regularization == custom
 
 
 def test_regularization_config_validation_and_boundary_overrides() -> None:

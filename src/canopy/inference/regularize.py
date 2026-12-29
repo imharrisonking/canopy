@@ -127,6 +127,17 @@ class PolygonRegularizationConfig:
         """Validate all geometric tolerances and guard thresholds."""
         validate_regularization_config(self)
 
+    def to_config_dict(self) -> dict[str, float]:
+        """Serialize all regularization tolerances into a plain JSON-ready mapping."""
+        return {
+            "simplify_tolerance_m": self.simplify_tolerance_m,
+            "angle_snap_tolerance_deg": self.angle_snap_tolerance_deg,
+            "min_rectilinear_concentration": self.min_rectilinear_concentration,
+            "min_rectilinear_perimeter_fraction": self.min_rectilinear_perimeter_fraction,
+            "min_fidelity_iou": self.min_fidelity_iou,
+            "max_area_drift_fraction": self.max_area_drift_fraction,
+        }
+
 
 @dataclass(frozen=True)
 class RegularizedGeometry:
@@ -227,57 +238,62 @@ def regularize_metric_geometry(
         regularization outcome and optional dominant orientation angle.
 
     Raises:
-        ValueError: If ``geometry`` is not a ``Polygon`` or ``MultiPolygon`` or
-            cannot be repaired into a valid positive-area polygon.
+        TypeError: If ``geometry`` is not a ``Polygon`` or ``MultiPolygon``.
+        ValueError: If ``config`` is invalid or ``geometry`` cannot be
+            repaired into a valid positive-area polygon.
     """
     validate_regularization_config(config)
     parsed = shape(geometry)
-    if isinstance(parsed, Polygon):
-        poly, outcome, angle_deg = _regularize_polygon(parsed, config)
+    if not isinstance(parsed, (Polygon, MultiPolygon)):
+        raise TypeError(
+            f"Expected Polygon or MultiPolygon for regularization, got {parsed.geom_type}"
+        )
+
+    repaired_parts = _extract_repaired_polygons(parsed)
+    if not repaired_parts:
+        raise ValueError("Input polygon has zero area or cannot be repaired")
+
+    if len(repaired_parts) == 1:
+        poly, outcome, angle_deg = _regularize_polygon(repaired_parts[0], config)
         return RegularizedGeometry(
             geometry=_to_geojson_dict(orient(poly, sign=1.0)),
             outcome=outcome,
             dominant_angle_deg=angle_deg,
         )
-    if isinstance(parsed, MultiPolygon):
-        parts: list[Polygon] = []
-        outcomes: list[RegularizationOutcome] = []
-        dominant_angle: float | None = None
-        largest_area = -1.0
-        for part in parsed.geoms:
-            if part.is_empty:
-                continue
-            reg_part, part_outcome, part_angle = _regularize_polygon(part, config)
-            parts.append(orient(reg_part, sign=1.0))
-            outcomes.append(part_outcome)
-            if part_angle is not None and reg_part.area > largest_area:
-                largest_area = reg_part.area
-                dominant_angle = part_angle
-        if not parts:
-            raise ValueError("Cannot regularize an empty MultiPolygon")
-        merged = unary_union(parts)
-        repaired_merged = _ensure_polygonal_geometry(merged)
-        if isinstance(repaired_merged, Polygon):
-            oriented: BaseGeometry = orient(repaired_merged, sign=1.0)
-        elif isinstance(repaired_merged, MultiPolygon):
-            oriented = MultiPolygon(
-                [orient(part, sign=1.0) for part in repaired_merged.geoms]
-            )
-        else:
-            raise TypeError("Regularized MultiPolygon collapsed to non-polygonal type")
-        if any(item is RegularizationOutcome.ORTHOGONALIZED for item in outcomes):
-            summary_outcome = RegularizationOutcome.ORTHOGONALIZED
-        elif any(item is RegularizationOutcome.SIMPLIFIED for item in outcomes):
-            summary_outcome = RegularizationOutcome.SIMPLIFIED
-        else:
-            summary_outcome = RegularizationOutcome.RAW_FALLBACK
-        return RegularizedGeometry(
-            geometry=_to_geojson_dict(oriented),
-            outcome=summary_outcome,
-            dominant_angle_deg=dominant_angle,
+
+    parts: list[Polygon] = []
+    outcomes: list[RegularizationOutcome] = []
+    dominant_angle: float | None = None
+    largest_area = -1.0
+    for part in repaired_parts:
+        reg_part, part_outcome, part_angle = _regularize_polygon(part, config)
+        parts.append(orient(reg_part, sign=1.0))
+        outcomes.append(part_outcome)
+        if part_angle is not None and reg_part.area > largest_area:
+            largest_area = reg_part.area
+            dominant_angle = part_angle
+
+    merged = unary_union(parts)
+    repaired_merged = _ensure_polygonal_geometry(merged)
+    if isinstance(repaired_merged, Polygon):
+        oriented: BaseGeometry = orient(repaired_merged, sign=1.0)
+    elif isinstance(repaired_merged, MultiPolygon):
+        oriented = MultiPolygon(
+            [orient(part, sign=1.0) for part in repaired_merged.geoms]
         )
-    raise ValueError(
-        f"Expected Polygon or MultiPolygon for regularization, got {parsed.geom_type}"
+    else:
+        raise TypeError("Regularized MultiPolygon collapsed to non-polygonal type")
+
+    if any(item is RegularizationOutcome.ORTHOGONALIZED for item in outcomes):
+        summary_outcome = RegularizationOutcome.ORTHOGONALIZED
+    elif any(item is RegularizationOutcome.SIMPLIFIED for item in outcomes):
+        summary_outcome = RegularizationOutcome.SIMPLIFIED
+    else:
+        summary_outcome = RegularizationOutcome.RAW_FALLBACK
+    return RegularizedGeometry(
+        geometry=_to_geojson_dict(oriented),
+        outcome=summary_outcome,
+        dominant_angle_deg=dominant_angle,
     )
 
 
@@ -977,6 +993,14 @@ def _ring_coords_array(coords: object) -> NDArray[np.float64]:
     if arr.ndim != 2 or arr.shape[1] < 2:
         return np.empty((0, 2), dtype=np.float64)
     return arr[:, :2]
+
+
+def _extract_repaired_polygons(geom: BaseGeometry) -> list[Polygon]:
+    """Repair ``geom`` and return every positive-area Polygon component without dropping parts."""
+    if geom.is_empty:
+        return []
+    repaired = geom if geom.is_valid else make_valid(geom)
+    return _extract_polygons(repaired)
 
 
 def _repair_single_polygon(geom: BaseGeometry) -> Polygon | None:
