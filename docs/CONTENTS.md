@@ -11,6 +11,7 @@ Canopy starts with building footprint segmentation from satellite imagery and us
 | [Workflows](WORKFLOWS.md) | `canopy-workflow` CLI, composed compute backends, detached Modal pipelines, and manual held-out test evaluation. |
 | [Training and evaluation](TRAINING.md) | Train/validation/test responsibilities, metric definitions, example curves, and prediction previews. |
 | [Model comparison](MODEL_COMPARISON.md) | Controlled six-architecture Paris comparison (Plain U-Net, EfficientNet-B0, ResNet-34, ConvNeXt-Tiny, Swin-V2-Tiny, SegFormer-B0), validation threshold tuning, latency/memory cost, failure grids, and #13 distribution recommendation. |
+| [Model card](MODEL_CARD.md) | Published 4-AOI `ConvNeXt-Tiny U-Net` release bundle (`v0.7.0`): versioned inference settings, provenance, held-out per-city metrics, failure modes, compatibility, and licensing/attribution. |
 | [Single-GPU benchmarking](BENCHMARKING.md) | Profiling methodology, measurement conventions for #12, bottleneck evidence, and Modal A10 optimisation results. |
 | [Local inference](INFERENCE.md) | Tiled GeoTIFF inference, artifact adapters (`safetensors` bundles and training runs), CRS/nodata conventions, and QGIS inspection. |
 | [Testing](TESTING.md) | What constitutes evidence for geographic alignment, model quality, and PV screening. |

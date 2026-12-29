@@ -406,7 +406,10 @@ def _export_bundle(args: argparse.Namespace) -> int:
         The process status code: zero on success and two on export failure.
     """
     try:
-        from canopy.inference.adapters import export_inference_bundle
+        from canopy.inference.adapters import (
+            export_inference_bundle,
+            package_bundle_archive,
+        )
     except ModuleNotFoundError as error:
         if error.name in {"torch", "safetensors"}:
             print(
@@ -418,6 +421,8 @@ def _export_bundle(args: argparse.Namespace) -> int:
         raise
 
     try:
+        if args.checksum_file is not None and args.archive is None:
+            raise ValueError("--checksum-file requires --archive")
         exported = export_inference_bundle(
             run_dir=args.run_dir,
             output_dir=args.output_dir,
@@ -425,6 +430,22 @@ def _export_bundle(args: argparse.Namespace) -> int:
             tile_size=args.tile_size,
             overlap=args.overlap,
             min_area_m2=args.min_area_m2,
+            model_card_path=args.model_card,
+            notice_paths=tuple(args.notice_file or ()),
+        )
+        explicit_members = [exported.weights_path, exported.config_path]
+        if exported.model_card_path is not None:
+            explicit_members.append(exported.model_card_path)
+        explicit_members.extend(exported.notice_paths)
+        packaged = (
+            package_bundle_archive(
+                exported.bundle_dir,
+                args.archive,
+                checksum_path=args.checksum_file,
+                include_files=explicit_members,
+            )
+            if args.archive is not None
+            else None
         )
     except (OSError, TypeError, ValueError, RuntimeError) as error:
         print(f"canopy: {error}", file=sys.stderr)
@@ -435,6 +456,16 @@ def _export_bundle(args: argparse.Namespace) -> int:
         f"Weights: {exported.weights_path} (sha256={exported.weights_sha256[:12]}...)"
     )
     print(f"Config: {exported.config_path}")
+    if exported.model_card_path is not None:
+        print(f"Model card: {exported.model_card_path}")
+    for notice in exported.notice_paths:
+        print(f"Notice: {notice}")
+    if packaged is not None:
+        print(
+            f"Archive: {packaged.archive_path} "
+            f"(sha256={packaged.archive_sha256[:12]}...)"
+        )
+        print(f"Checksums: {packaged.checksum_path}")
     return 0
 
 
@@ -904,6 +935,27 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_MIN_AREA_M2,
         help=f"default minimum polygon area filter recorded in bundle (default: {DEFAULT_MIN_AREA_M2:g})",
+    )
+    export_bundle.add_argument(
+        "--model-card",
+        type=Path,
+        help="optional Markdown model card copied into the bundle as MODEL_CARD.md",
+    )
+    export_bundle.add_argument(
+        "--notice-file",
+        action="append",
+        type=Path,
+        help="repeatable license or third-party notice file copied into the bundle root",
+    )
+    export_bundle.add_argument(
+        "--archive",
+        type=Path,
+        help="optional .tar.gz path to package the exported bundle and write SHA256SUMS.txt",
+    )
+    export_bundle.add_argument(
+        "--checksum-file",
+        type=Path,
+        help="optional SHA-256 checksum output path (requires --archive; default: SHA256SUMS.txt beside archive)",
     )
     export_bundle.set_defaults(handler=_export_bundle)
     return parser

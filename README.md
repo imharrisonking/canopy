@@ -225,25 +225,42 @@ Install the lightweight optional `inference` extra (`torch`, `torchvision`, `tra
 uv sync --locked --extra inference
 ```
 
-Export a completed training run into a portable weights-only `safetensors` bundle, or pass the training run directory directly to `canopy infer`:
+### Run the published 4-AOI model bundle
+
+Download the reviewed 4-AOI `ConvNeXt-Tiny U-Net` weights-only bundle (`0.8003` held-out 4-AOI test IoU, `CC-BY-SA-4.0` weights bundle, `canopy-geo >= 0.7.0`; see [Model card](docs/MODEL_CARD.md)) from the [`v0.7.0` GitHub Release](https://github.com/imharrisonking/canopy/releases/tag/v0.7.0), verify its checksum, and run local CPU inference without any cloud credentials:
+
+```sh
+mkdir -p models
+curl -fL -o models/canopy-convnext-v1.tar.gz \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/canopy-convnext-v1.tar.gz
+curl -fL -o models/SHA256SUMS.txt \
+  https://github.com/imharrisonking/canopy/releases/download/v0.7.0/SHA256SUMS.txt
+(cd models && sha256sum -c SHA256SUMS.txt)
+tar -xzf models/canopy-convnext-v1.tar.gz -C models
+
+uv run --locked python -m zipfile -e tests/fixtures/spacenet2/paris-tiny/smoke-data.zip data/raw/paris-tiny
+uv run --locked --extra inference canopy infer \
+  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
+  --artifact models/canopy-convnext-v1 \
+  --output-dir runs/infer-paris-img1648 \
+  --device cpu \
+  --min-area-m2 10
+```
+
+### Export a local training run
+
+You can also export any completed training run into a portable weights-only `safetensors` bundle (with optional `--model-card`, `--notice-file`, and `--archive` flags), or pass a training run directory directly to `canopy infer`:
 
 ```sh
 uv run --locked --extra inference canopy export-bundle \
   --run-dir runs/<run-id> \
   --output-dir models/paris-unet-baseline
-
-uv run --locked --extra inference canopy infer \
-  --image data/raw/paris-tiny/PS-RGB/SN2_buildings_train_AOI_3_Paris_PS-RGB_img1648.tif \
-  --artifact models/paris-unet-baseline \
-  --output-dir runs/infer-paris-img1648 \
-  --device cpu \
-  --min-area-m2 10
 ```
 
 Inference writes a georeferenced `mask.tif` (`0/1/255` in the source CRS), RFC 7946 `footprints.geojson` (`EPSG:4326` with metric `area_m2`, `mean_probability`, and `pixel_count`), `quicklook-overlay.png`, and `inference-metadata.json`. See [Local inference](docs/INFERENCE.md) for adapter details, tiling/overlap blending, Python API usage, observed CPU latency, and QGIS inspection instructions.
 
 ## Releases
 
-[Release Please](https://github.com/googleapis/release-please) reads Conventional Commits on `main` and opens or updates a release PR with the changelog and version changes. Review and merge that PR to publish a `vMAJOR.MINOR.PATCH` tag and a [GitHub Release](https://github.com/imharrisonking/canopy/releases). This workflow publishes to GitHub only.
+[Release Please](https://github.com/googleapis/release-please) reads Conventional Commits on `main` and opens or updates a release PR with the changelog and version changes. Review and merge that PR to publish a `vMAJOR.MINOR.PATCH` tag and a [GitHub Release](https://github.com/imharrisonking/canopy/releases). This workflow publishes code releases to GitHub only and never publishes model checkpoints automatically; reviewed weights-only inference bundles and `SHA256SUMS.txt` are attached deliberately after evaluation (see [Model card](docs/MODEL_CARD.md)).
 
 The workflow uses the repository's built-in token. GitHub's **Allow GitHub Actions to create and approve pull requests** setting must be enabled under **Settings → Actions → General** for it to open release PRs.
