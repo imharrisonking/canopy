@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/imharrisonking/canopy/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### Features
+
+* **inference:** add opt-in metric-UTM polygon regularization ([#51](https://github.com/imharrisonking/canopy/issues/51)) ([4c9948b](https://github.com/imharrisonking/canopy/commit/4c9948bdaa8f091ba90a4e8698ae5acff24aa765))
+* **inference:** add release bundle packaging and publish v0.7.0 model bundle ([#49](https://github.com/imharrisonking/canopy/issues/49)) ([0082e59](https://github.com/imharrisonking/canopy/commit/0082e59bd8962ab3b7452c6dbd02b9715fba739e))
+
 ## [0.7.0](https://github.com/imharrisonking/canopy/compare/v0.6.0...v0.7.0) (2026-12-28)
 
 
