@@ -91,20 +91,25 @@ class UNet(SegmentationModel):
         *,
         base_channels: int,
         in_channels: int = RGB_IN_CHANNELS,
+        out_channels: int = BINARY_OUTPUT_CHANNELS,
     ) -> None:
-        """Initialize the encoder, decoder, and one-channel output head.
+        """Initialize the encoder, decoder, and output head.
 
         Args:
             base_channels: Number of features at the first encoder level.
             in_channels: Number of input image bands.
+            out_channels: Number of per-pixel output logit channels.
 
         Raises:
-            ValueError: If either channel count is less than one.
+            ValueError: If any channel count is less than one.
         """
         super().__init__(in_channels=in_channels)
         if base_channels < 1:
             raise ValueError("base_channels must be positive")
+        if out_channels < 1:
+            raise ValueError("out_channels must be positive")
         self.base_channels = base_channels
+        self.out_channels = out_channels
         widths = [base_channels * 2**level for level in range(UNET_ENCODER_LEVELS)]
         self.encoder1 = DoubleConv(in_channels, widths[0])
         self.encoder2 = DoubleConv(widths[0], widths[1])
@@ -116,7 +121,7 @@ class UNet(SegmentationModel):
         self.decoder3 = UpBlock(widths[3], widths[2], widths[2])
         self.decoder2 = UpBlock(widths[2], widths[1], widths[1])
         self.decoder1 = UpBlock(widths[1], widths[0], widths[0])
-        self.output = nn.Conv2d(widths[0], BINARY_OUTPUT_CHANNELS, kernel_size=1)
+        self.output = nn.Conv2d(widths[0], out_channels, kernel_size=1)
 
     def forward(self, inputs: Tensor) -> Tensor:
         """Return binary building logits aligned to the input image grid.

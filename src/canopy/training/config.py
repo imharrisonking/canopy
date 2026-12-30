@@ -9,6 +9,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 
+from canopy.data.instances import (
+    DEFAULT_BOUNDARY_WIDTH_PX,
+    DEFAULT_CONTACT_GAP_PX,
+)
 from canopy.data.spacenet_tiles import (
     RawDataSource,
     SpaceNetPreparationError,
@@ -25,6 +29,8 @@ DEFAULT_WARMUP_EPOCHS = 0
 DEFAULT_BCE_DICE_POSITIVE_WEIGHT = 1.0
 DEFAULT_DICE_WEIGHT = 0.5
 DEFAULT_DICE_SMOOTH = 1.0
+DEFAULT_BOUNDARY_WEIGHT = 1.0
+DEFAULT_BOUNDARY_POSITIVE_WEIGHT = 1.0
 DEFAULT_PHOTOMETRIC_AUGMENT = False
 DEFAULT_PHOTOMETRIC_PROB = 0.8
 DEFAULT_BRIGHTNESS_JITTER = 0.15
@@ -42,6 +48,41 @@ class LossMode(StrEnum):
 
     WEIGHTED_BCE_WITH_LOGITS = "weighted_bce_with_logits"
     BCE_DICE = "bce_dice"
+
+
+class TargetMode(StrEnum):
+    """Supported pixel-level target formulations for building segmentation."""
+
+    BINARY = "binary"
+    FOREGROUND_BOUNDARY = "foreground_boundary"
+
+
+@dataclass(frozen=True)
+class TargetSpec:
+    """Validated segmentation target formulation and boundary raster settings.
+
+    Attributes:
+        mode: ``binary`` (1-channel foreground) or ``foreground_boundary``
+            (2-channel foreground + polygon-derived boundary/contact target).
+        boundary_weight: Relative loss weight on the boundary channel when
+            ``mode == TargetMode.FOREGROUND_BOUNDARY``.
+        boundary_positive_weight: Positive-class BCE weight on the boundary
+            channel.
+        boundary_width_px: Polygon perimeter stroke width in pixels.
+        contact_gap_px: Maximum gap in pixels between distinct polygons marked
+            as a contact zone.
+    """
+
+    mode: TargetMode = TargetMode.BINARY
+    boundary_weight: float = DEFAULT_BOUNDARY_WEIGHT
+    boundary_positive_weight: float = DEFAULT_BOUNDARY_POSITIVE_WEIGHT
+    boundary_width_px: int = DEFAULT_BOUNDARY_WIDTH_PX
+    contact_gap_px: int = DEFAULT_CONTACT_GAP_PX
+
+    @property
+    def out_channels(self) -> int:
+        """Return the number of model output channels required for this target."""
+        return 2 if self.mode is TargetMode.FOREGROUND_BOUNDARY else 1
 
 
 class PrecisionMode(StrEnum):
@@ -155,6 +196,7 @@ class ModelSettings(TypedDict):
     """Model architecture and optional backbone/normalization settings."""
 
     architecture: str
+    out_channels: NotRequired[int]
     base_channels: NotRequired[int]
     backbone: NotRequired[str]
     pretrained: NotRequired[bool]
@@ -202,6 +244,11 @@ class TrainingSettings(TypedDict):
     channels_last: NotRequired[bool]
     lr_scheduler: NotRequired[str]
     warmup_epochs: NotRequired[int]
+    target_mode: NotRequired[str]
+    boundary_weight: NotRequired[float]
+    boundary_positive_weight: NotRequired[float]
+    boundary_width_px: NotRequired[int]
+    contact_gap_px: NotRequired[int]
 
 
 class ExperimentConfig(TypedDict):
@@ -262,6 +309,10 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
     if "base_channels" in model:
         model["base_channels"] = _require_integer(
             model["base_channels"], "model.base_channels"
+        )
+    if "out_channels" in model:
+        model["out_channels"] = _require_integer(
+            model["out_channels"], "model.out_channels"
         )
     if "backbone" in model:
         model["backbone"] = _require_string(model["backbone"], "model.backbone")
@@ -369,6 +420,26 @@ def _normalize_experiment_config(raw_config: object) -> ExperimentConfig:
         training["warmup_epochs"] = _require_integer(
             training["warmup_epochs"], "training.warmup_epochs"
         )
+    if "target_mode" in training:
+        training["target_mode"] = _require_string(
+            training["target_mode"], "training.target_mode"
+        )
+    if "boundary_weight" in training:
+        training["boundary_weight"] = _require_float(
+            training["boundary_weight"], "training.boundary_weight"
+        )
+    if "boundary_positive_weight" in training:
+        training["boundary_positive_weight"] = _require_float(
+            training["boundary_positive_weight"], "training.boundary_positive_weight"
+        )
+    if "boundary_width_px" in training:
+        training["boundary_width_px"] = _require_integer(
+            training["boundary_width_px"], "training.boundary_width_px"
+        )
+    if "contact_gap_px" in training:
+        training["contact_gap_px"] = _require_integer(
+            training["contact_gap_px"], "training.contact_gap_px"
+        )
 
     config.update(
         experiment=experiment,
@@ -433,7 +504,14 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("experiment.name must be a non-empty string")
     if experiment["seed"] < 0:
         raise ValueError("experiment.seed must be non-negative")
-    model_spec_from_config(model)
+    model_spec = model_spec_from_config(model)
+    target_spec = target_spec_from_config(training)
+    if model_spec.out_channels != target_spec.out_channels:
+        raise ValueError(
+            f"model.out_channels ({model_spec.out_channels}) must match "
+            f"training.target_mode={target_spec.mode.value!r} "
+            f"({target_spec.out_channels} channel(s))"
+        )
     if dataset["image_scale"] <= 0:
         raise ValueError("dataset.image_scale must be positive")
     if "block_size_m" in dataset and dataset["block_size_m"] <= 0:
@@ -505,6 +583,68 @@ def validate_experiment_config(config: ExperimentConfig) -> None:
         raise ValueError("training.warmup_epochs must be non-negative")
     if warmup_epochs >= training["epochs"]:
         raise ValueError("training.warmup_epochs must be less than training.epochs")
+
+
+def target_spec_from_config(training: TrainingSettings) -> TargetSpec:
+    """Parse and validate the configured target formulation from ``[training]``.
+
+    Args:
+        training: Training section of an experiment configuration.
+
+    Returns:
+        Validated ``TargetSpec`` governing target channels and boundary rasterization.
+
+    Raises:
+        ValueError: If ``target_mode`` or boundary-specific hyperparameters are
+            invalid or supplied with ``target_mode='binary'``.
+    """
+    raw_mode = training.get("target_mode", TargetMode.BINARY.value)
+    try:
+        mode = TargetMode(str(raw_mode))
+    except ValueError as error:
+        valid = ", ".join(member.value for member in TargetMode)
+        raise ValueError(f"training.target_mode must be one of: {valid}") from error
+
+    boundary_only_fields = (
+        "boundary_weight",
+        "boundary_positive_weight",
+        "boundary_width_px",
+        "contact_gap_px",
+    )
+    if mode is TargetMode.BINARY:
+        for field in boundary_only_fields:
+            if field in training:
+                raise ValueError(
+                    f"training.{field} is only valid when "
+                    "training.target_mode='foreground_boundary'"
+                )
+        return TargetSpec(mode=TargetMode.BINARY)
+
+    boundary_weight = float(training.get("boundary_weight", DEFAULT_BOUNDARY_WEIGHT))
+    boundary_positive_weight = float(
+        training.get("boundary_positive_weight", DEFAULT_BOUNDARY_POSITIVE_WEIGHT)
+    )
+    boundary_width_px = int(
+        training.get("boundary_width_px", DEFAULT_BOUNDARY_WIDTH_PX)
+    )
+    contact_gap_px = int(training.get("contact_gap_px", DEFAULT_CONTACT_GAP_PX))
+
+    if boundary_weight <= 0.0:
+        raise ValueError("training.boundary_weight must be positive")
+    if boundary_positive_weight <= 0.0:
+        raise ValueError("training.boundary_positive_weight must be positive")
+    if boundary_width_px < 1:
+        raise ValueError("training.boundary_width_px must be at least 1")
+    if contact_gap_px < 0:
+        raise ValueError("training.contact_gap_px must be non-negative")
+
+    return TargetSpec(
+        mode=TargetMode.FOREGROUND_BOUNDARY,
+        boundary_weight=boundary_weight,
+        boundary_positive_weight=boundary_positive_weight,
+        boundary_width_px=boundary_width_px,
+        contact_gap_px=contact_gap_px,
+    )
 
 
 def loss_spec_from_config(training: TrainingSettings) -> LossSpec:

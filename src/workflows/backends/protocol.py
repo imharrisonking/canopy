@@ -48,6 +48,7 @@ class ModalAction(StrEnum):
     PREPARE = "prepare"
     TRAIN = "train"
     EVALUATE = "evaluate"
+    EVALUATE_INSTANCES = "evaluate-instances"
     BENCHMARK = "benchmark"
     COMPARE = "compare"
     PIPELINE = "pipeline"

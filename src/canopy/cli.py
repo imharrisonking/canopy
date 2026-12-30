@@ -9,6 +9,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+from canopy.data.instances import (
+    DEFAULT_ADJOINING_DISTANCE_M,
+    DEFAULT_MIN_INSTANCE_AREA_M2,
+)
 from canopy.data.spacenet2 import (
     DEFAULT_BLOCK_SIZE_M,
     DEFAULT_IMAGE_PRODUCT,
@@ -999,7 +1003,252 @@ def build_parser() -> argparse.ArgumentParser:
         help="optional SHA-256 checksum output path (requires --archive; default: SHA256SUMS.txt beside archive)",
     )
     export_bundle.set_defaults(handler=_export_bundle)
+
+    eval_instances = subcommands.add_parser(
+        "evaluate-instances",
+        help=(
+            "evaluate building instance separation, merge/split errors, "
+            "validation threshold tuning, or paired baseline-vs-boundary comparison"
+        ),
+    )
+    eval_instances.add_argument(
+        "--manifest",
+        type=Path,
+        required=True,
+        help="prepared SpaceNet snapshot manifest.json",
+    )
+    eval_instances.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="single checkpoint best_model.pt to evaluate or tune on validation",
+    )
+    eval_instances.add_argument(
+        "--baseline-checkpoint",
+        type=Path,
+        help="binary baseline best_model.pt for paired comparison with --boundary-checkpoint",
+    )
+    eval_instances.add_argument(
+        "--boundary-checkpoint",
+        type=Path,
+        help="2-channel foreground_boundary best_model.pt for paired comparison",
+    )
+    eval_instances.add_argument(
+        "--device",
+        required=True,
+        help="explicit PyTorch device (cpu, mps, cuda, or cuda:<index>)",
+    )
+    eval_instances.add_argument(
+        "--split",
+        choices=("validation", "test"),
+        default="validation",
+        help="dataset split to evaluate (use validation for tuning, test once frozen)",
+    )
+    eval_instances.add_argument(
+        "--tune-thresholds",
+        action="store_true",
+        help="sweep foreground/boundary thresholds on --split validation only",
+    )
+    eval_instances.add_argument(
+        "--fg-threshold",
+        type=float,
+        help="foreground probability threshold for single-checkpoint evaluation",
+    )
+    eval_instances.add_argument(
+        "--baseline-fg-threshold",
+        type=float,
+        help="foreground threshold for --baseline-checkpoint in paired comparison",
+    )
+    eval_instances.add_argument(
+        "--boundary-fg-threshold",
+        type=float,
+        help="foreground threshold for --boundary-checkpoint in paired comparison",
+    )
+    eval_instances.add_argument(
+        "--boundary-threshold",
+        type=float,
+        help="boundary probability threshold for seed-and-grow separation",
+    )
+    eval_instances.add_argument(
+        "--min-area-m2",
+        type=float,
+        default=DEFAULT_MIN_INSTANCE_AREA_M2,
+        help=(
+            "minimum building area in m^2 retained for instance matching and "
+            f"border-sliver exclusion (default: {DEFAULT_MIN_INSTANCE_AREA_M2:g})"
+        ),
+    )
+    eval_instances.add_argument(
+        "--adjoining-distance-m",
+        type=float,
+        default=DEFAULT_ADJOINING_DISTANCE_M,
+        help=(
+            "UTM distance threshold in metres defining verified adjoining "
+            f"buildings (default: {DEFAULT_ADJOINING_DISTANCE_M:g})"
+        ),
+    )
+    eval_instances.add_argument(
+        "--preview-count",
+        type=int,
+        default=8,
+        help="number of paired qualitative tiles to render (default: 8)",
+    )
+    eval_instances.add_argument(
+        "--output-dir",
+        type=Path,
+        help="output directory for JSON reports and paired qualitative figures",
+    )
+    eval_instances.add_argument(
+        "--allow-cross-snapshot",
+        action="store_true",
+        help="permit evaluating a checkpoint on a different dataset snapshot than it trained on",
+    )
+    eval_instances.add_argument(
+        OVERRIDE_FLAG,
+        action="store_true",
+        help="bypass the local host RAM guard for large CPU evaluations",
+    )
+    eval_instances.set_defaults(handler=_evaluate_instances)
     return parser
+
+
+def _evaluate_instances(args: argparse.Namespace) -> int:
+    """Run single-checkpoint instance evaluation, threshold tuning, or paired comparison."""
+    try:
+        from canopy.evaluation.instances import (
+            compare_instance_checkpoints,
+            evaluate_instance_checkpoint,
+            tune_instance_thresholds,
+        )
+        from canopy.training.engine import resolve_device
+    except ModuleNotFoundError as error:
+        if error.name == "torch":
+            print(
+                "canopy: training/inference dependencies are not installed; run "
+                "`uv sync --locked --extra training`",
+                file=sys.stderr,
+            )
+            return 2
+        raise
+
+    try:
+        device = resolve_device(args.device)
+        paired_mode = (
+            args.baseline_checkpoint is not None or args.boundary_checkpoint is not None
+        )
+        if paired_mode:
+            if args.baseline_checkpoint is None or args.boundary_checkpoint is None:
+                raise ValueError(
+                    "Both --baseline-checkpoint and --boundary-checkpoint are "
+                    "required for paired instance comparison"
+                )
+            if args.tune_thresholds:
+                raise ValueError(
+                    "--tune-thresholds applies to a single --checkpoint; tune each "
+                    "checkpoint on validation before running paired comparison"
+                )
+            output_dir = (
+                args.output_dir
+                if args.output_dir is not None
+                else DEFAULT_RUNS_DIR / "instance-comparison" / args.split
+            )
+            report_path = compare_instance_checkpoints(
+                args.manifest,
+                args.baseline_checkpoint,
+                args.boundary_checkpoint,
+                device=device,
+                split=args.split,
+                output_dir=output_dir,
+                baseline_fg_threshold=args.baseline_fg_threshold,
+                boundary_fg_threshold=args.boundary_fg_threshold,
+                boundary_threshold=args.boundary_threshold,
+                min_area_m2=args.min_area_m2,
+                adjoining_distance_m=args.adjoining_distance_m,
+                preview_count=args.preview_count,
+                allow_cross_snapshot=bool(args.allow_cross_snapshot),
+                allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+            )
+            print(f"Paired instance comparison: {report_path}")
+            return 0
+
+        if args.checkpoint is None:
+            raise ValueError(
+                "Provide --checkpoint or both --baseline-checkpoint and "
+                "--boundary-checkpoint"
+            )
+        if args.tune_thresholds:
+            if args.split != "validation":
+                raise ValueError(
+                    "--tune-thresholds is restricted to --split validation"
+                )
+            sweep = tune_instance_thresholds(
+                args.manifest,
+                args.checkpoint,
+                device=device,
+                min_area_m2=args.min_area_m2,
+                adjoining_distance_m=args.adjoining_distance_m,
+                allow_cross_snapshot=bool(args.allow_cross_snapshot),
+                allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+            )
+            output_dir = (
+                args.output_dir
+                if args.output_dir is not None
+                else args.checkpoint.resolve().parent / "evaluation" / "instances"
+            )
+            output_dir.mkdir(parents=True, exist_ok=True)
+            out_path = output_dir / "instance-threshold-sweep.json"
+            out_path.write_text(
+                json.dumps(sweep, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            best = sweep["best_candidate"]
+            print(f"Instance threshold sweep: {out_path}")
+            print(
+                f"Best: fg={best['fg_threshold']:.2f} "
+                f"bnd={best['boundary_threshold']} "
+                f"F1@50={best['f1_50']:.4f} adj_F1@50={best['adjoining_f1_50']:.4f} "
+                f"merges={best['merge_events']} splits={best['split_events']}"
+            )
+            return 0
+
+        report = evaluate_instance_checkpoint(
+            args.manifest,
+            args.checkpoint,
+            device=device,
+            split=args.split,
+            fg_threshold=args.fg_threshold,
+            boundary_threshold=args.boundary_threshold,
+            min_area_m2=args.min_area_m2,
+            adjoining_distance_m=args.adjoining_distance_m,
+            allow_cross_snapshot=bool(args.allow_cross_snapshot),
+            allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
+        )
+        output_dir = (
+            args.output_dir
+            if args.output_dir is not None
+            else args.checkpoint.resolve().parent
+            / "evaluation"
+            / "instances"
+            / args.split
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_path = output_dir / "instance-metrics.json"
+        out_path.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        all_m = report["all_tiles"]
+        adj_m = report["adjoining_tiles"]
+        print(f"Instance metrics: {out_path}")
+        print(
+            f"All tiles F1@50={all_m['f1_50']:.4f} (P={all_m['precision_50']:.4f}, "
+            f"R={all_m['recall_50']:.4f}) | Adjoining F1@50={adj_m['f1_50']:.4f} | "
+            f"Merges={all_m['merge_events']} Splits={all_m['split_events']} | "
+            f"Sem IoU={float(report['semantic_metrics']['iou']):.4f}"
+        )
+        return 0
+    except (OSError, TypeError, ValueError, RuntimeError) as error:
+        print(f"canopy: {error}", file=sys.stderr)
+        return 2
 
 
 def main() -> int:

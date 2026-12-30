@@ -15,6 +15,6 @@ The initial real-data smoke test fetched individual Paris image/label objects, n
 
 ## What a mask can tell us
 
-The binary baseline predicts building foreground. It can produce a good area estimate without preserving individual building identity. For example, two terraced houses may become one connected prediction: the total area may still be close, while neither house can be assessed separately. Keep the original reference polygons for comparisons that count individual buildings.
+The binary baseline predicts building foreground. It can produce a good area estimate without preserving individual building identity. For example, two terraced houses may become one connected prediction: the total area may still be close, while neither house can be assessed separately. Keep the original reference polygons for comparisons that count individual buildings. Canopy's controlled [boundary-targets experiment](../BOUNDARY_TARGETS.md) (`#7`) verifies that adding a 2-channel polygon-derived boundary/contact target with seed-and-grow separation cuts merged ground-truth buildings by `40.2%` and raises adjoining-tile instance F1@0.50 by `+4.55 pp` (`0.7133 → 0.7588`) on held-out Paris tiles while slightly improving semantic IoU (`0.7262 → 0.7321`).
 
 Review both pixel overlap and example predictions before drawing downstream conclusions. See [Testing](../TESTING.md) for the evidence expected and [Solar PV screening](SOLAR_PV.md) for how footprint errors affect the estimates.

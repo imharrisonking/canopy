@@ -76,7 +76,7 @@ Inspect `manifest.json`, `previews/split-map.png`, `previews/split-map-satellite
 
 ## Train and evaluate the SpaceNet 2 baseline
 
-See [Training and evaluation](docs/TRAINING.md) for metric definitions, loss functions (`weighted_bce_with_logits` and `bce_dice`), example training curves, and prediction previews, and [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison, #41 `bce_dice` upgrade, and #42 4-AOI multi-city scaling across Plain U-Net (`0.4967` Paris test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180` Paris WBCE → `0.7263` Paris BCE+Dice → `0.7330` Paris / `0.8003` 4-AOI BCE+Dice)**.
+See [Training and evaluation](docs/TRAINING.md) for metric definitions, loss functions (`weighted_bce_with_logits` and `bce_dice`), example training curves, and prediction previews, [Model comparison](docs/MODEL_COMPARISON.md) for the controlled six-architecture SpaceNet 2 Paris comparison, #41 `bce_dice` upgrade, and #42 4-AOI multi-city scaling across Plain U-Net (`0.4967` Paris test IoU), EfficientNet-B0 (`0.6798`), SegFormer-B0 (`0.6913`, NC ref), ResNet-34 (`0.6918`), Swin-V2-Tiny (`0.7013`), and **ConvNeXt-Tiny (`0.7180` Paris WBCE → `0.7263` Paris BCE+Dice → `0.7330` Paris / `0.8003` 4-AOI BCE+Dice)**, and [Boundary targets](docs/BOUNDARY_TARGETS.md) for the controlled #7 instance-separation study (`canopy evaluate-instances`: `+3.52 pp` all-tile F1@0.50, `+4.55 pp` adjoining-tile F1@0.50, `-40.2%` merged GT buildings, `0.7321` Paris test semantic IoU).
 
 Install the optional training dependency once:
 

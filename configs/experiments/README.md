@@ -12,6 +12,7 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | [`spacenet2-efficientnet-b0-unet.toml`](spacenet2-efficientnet-b0-unet.toml) | Pretrained `torchvision` EfficientNet-B0 U-Net (`batch_size = 4`, `lr = 5e-4`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
 | [`spacenet2-convnext-tiny-unet.toml`](spacenet2-convnext-tiny-unet.toml) | Pretrained `torchvision` ConvNeXt-Tiny U-Net (`batch_size = 4`, `lr = 2e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16 + NHWC, BSD-3-Clause) | 1000 m | 30 |
 | [`spacenet2-convnext-tiny-unet-bce-dice.toml`](spacenet2-convnext-tiny-unet-bce-dice.toml) | ConvNeXt-Tiny U-Net with nodata-aware convex `bce_dice` loss (`dice_weight = 0.5`, `positive_weight = 1.0`, #41 winning recipe: `0.7263` Paris test IoU) | 1000 m | 30 |
+| [`spacenet2-convnext-tiny-unet-boundary.toml`](spacenet2-convnext-tiny-unet-boundary.toml) | Two-channel `foreground_boundary` ConvNeXt-Tiny U-Net (`out_channels = 2`, `bce_dice`, `2 px` polygon outline + contact zone; #7: `0.7588` Paris test instance F1@0.50, `0.7321` semantic IoU) | 1000 m | 30 |
 | [`spacenet2-convnext-tiny-unet-bce-dice-aug.toml`](spacenet2-convnext-tiny-unet-bce-dice-aug.toml) | ConvNeXt-Tiny U-Net with `bce_dice` loss plus train-only photometric (brightness/contrast/gamma) and mild scale/crop augmentations (`[0.85, 1.15]`) | 1000 m | 30 |
 | [`spacenet2-convnext-tiny-unet-all4-bce-dice.toml`](spacenet2-convnext-tiny-unet-all4-bce-dice.toml) | 4-AOI ConvNeXt-Tiny U-Net (`spacenet2-all4-1km`: Vegas, Paris, Shanghai, Khartoum) with `bce_dice` and geometric augmentations (#42: `0.8003` 4-AOI test IoU / `0.7330` Paris test IoU) | 1000 m | 30 |
 | [`spacenet2-swin-v2-t-unet.toml`](spacenet2-swin-v2-t-unet.toml) | Pretrained `torchvision` Swin-V2-Tiny U-Net (`batch_size = 4`, `lr = 1.5e-4`, `weight_decay = 1e-2`, cosine schedule with 2-ep warmup, BF16, BSD-3-Clause) | 1000 m | 30 |
@@ -24,6 +25,7 @@ Versioned TOML files in this directory define every reproducible Canopy training
 | [`spacenet2-unet-pilot-256.toml`](spacenet2-unet-pilot-256.toml) | 256-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 10 |
 | [`spacenet2-unet-pilot-128.toml`](spacenet2-unet-pilot-128.toml) | 128-tile diagnostic pilot (same model/batch settings as baseline) | 1000 m | 5 |
 | [`spacenet2-unet-smoke.toml`](spacenet2-unet-smoke.toml) | Four-tile offline CPU/CI U-Net smoke check (`base_channels = 4`) | 5000 m | 1 |
+| [`spacenet2-unet-boundary-smoke.toml`](spacenet2-unet-boundary-smoke.toml) | Four-tile offline CPU/CI 2-channel `foreground_boundary` U-Net smoke check (`base_channels = 4`, `out_channels = 2`) | 5000 m | 1 |
 | [`spacenet2-resnet18-unet-smoke.toml`](spacenet2-resnet18-unet-smoke.toml) | Four-tile offline CPU/CI ResNet-18 U-Net smoke check (`pretrained = false`) | 5000 m | 1 |
 | [`spacenet2-segformer-smoke.toml`](spacenet2-segformer-smoke.toml) | Four-tile offline CPU/CI SegFormer smoke check (`backbone = "tiny"`, `pretrained = false`) | 5000 m | 1 |
 | [`unet-smoke.toml`](unet-smoke.toml) | Four-tile Modal GPU pipeline smoke check (`base_channels = 4`) | 5000 m | 1 |
@@ -53,6 +55,7 @@ seed = 42                          # integer >= 0
 
 [model]
 architecture = "unet"              # "unet", "resnet_unet", "efficientnet_unet", "convnext_unet", "swin_unet", or "segformer"
+# out_channels = 1                 # optional positive int (default 1); set 2 explicitly for target_mode = "foreground_boundary"
 base_channels = 16                 # required positive int for "unet"
 # backbone = "resnet34"            # "resnet18"/"resnet34", "efficientnet_b0", "convnext_tiny"/"convnext_small", "swin_v2_t"/"swin_t", or "nvidia/mit-b0"/"nvidia/mit-b1"/"tiny"
 # pretrained = true                # optional bool for pretrained architectures (always false during eval/inference)
@@ -96,6 +99,11 @@ checkpoint_interval = 1            # integer >= 1; epochs between latest_checkpo
 # channels_last = false            # optional bool; NHWC tensor/model layout for CUDA conv kernels
 # compile = false                  # optional bool; wraps training model with torch.compile()
 # compile_mode = "default"         # optional: "default", "reduce-overhead", or "max-autotune"
+# target_mode = "binary"           # optional: "binary" (default) or "foreground_boundary" (2-channel polygon outline/contact)
+# boundary_weight = 1.0            # optional float > 0; foreground_boundary only, relative boundary loss weight
+# boundary_positive_weight = 1.0   # optional float > 0; foreground_boundary only, positive BCE weight on boundary channel
+# boundary_width_px = 2            # optional int >= 1; foreground_boundary only, polygon perimeter stroke width in pixels
+# contact_gap_px = 2               # optional int >= 0; foreground_boundary only, inter-polygon contact gap width in pixels
 
 [compute]                          # optional; read by canopy-workflow (ignored by canopy CLI)
 backend = "modal"                  # "local" or "modal"
