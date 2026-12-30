@@ -54,6 +54,7 @@ def build_model(
             return UNet(
                 in_channels=spec.in_channels,
                 base_channels=spec.base_channels,
+                out_channels=spec.out_channels,
             )
         case ResNetUNetSpec():
             from canopy.models.resnet_unet import ResNetUNet
@@ -62,6 +63,7 @@ def build_model(
                 backbone=spec.backbone,
                 pretrained=use_pretrained,
                 in_channels=spec.in_channels,
+                out_channels=spec.out_channels,
                 normalize_imagenet=normalize_imagenet,
             )
         case EfficientNetUNetSpec():
@@ -71,6 +73,7 @@ def build_model(
                 backbone=spec.backbone,
                 pretrained=use_pretrained,
                 in_channels=spec.in_channels,
+                out_channels=spec.out_channels,
                 normalize_imagenet=normalize_imagenet,
             )
         case ConvNeXtUNetSpec():
@@ -80,6 +83,7 @@ def build_model(
                 backbone=spec.backbone,
                 pretrained=use_pretrained,
                 in_channels=spec.in_channels,
+                out_channels=spec.out_channels,
                 normalize_imagenet=normalize_imagenet,
             )
         case SwinUNetSpec():
@@ -89,6 +93,7 @@ def build_model(
                 backbone=spec.backbone,
                 pretrained=use_pretrained,
                 in_channels=spec.in_channels,
+                out_channels=spec.out_channels,
                 normalize_imagenet=normalize_imagenet,
             )
         case SegFormerSpec():
@@ -98,6 +103,7 @@ def build_model(
                 backbone=spec.backbone,
                 pretrained=use_pretrained,
                 in_channels=spec.in_channels,
+                out_channels=spec.out_channels,
                 normalize_imagenet=normalize_imagenet,
             )
         case _:

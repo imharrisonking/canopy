@@ -28,7 +28,10 @@ from canopy.resources import check_local_evaluation_resources
 from canopy.training.config import (
     ExperimentConfig,
     LossSpec,
+    TargetMode,
+    TargetSpec,
     loss_spec_from_config,
+    target_spec_from_config,
     validate_experiment_config,
     validate_spatial_split_matches_manifest,
 )
@@ -192,6 +195,7 @@ def _evaluate_model_with_breakdown(
     num_workers: int,
     threshold: float,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     capture_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
     collect_per_aoi: bool = True,
@@ -203,6 +207,8 @@ def _evaluate_model_with_breakdown(
     """Evaluate a model returning overall micro metrics, per-AOI metrics, and gallery."""
     if capture_count < 1:
         raise ValueError("capture_count must be at least one")
+    resolved_target = target_spec or TargetSpec()
+    has_boundary = resolved_target.mode is TargetMode.FOREGROUND_BOUNDARY
     loader = build_data_loader(
         dataset,
         batch_size=batch_size,
@@ -211,7 +217,8 @@ def _evaluate_model_with_breakdown(
         pin_memory=device.type == "cuda",
     )
     counts = BinaryCounts()
-    loss_accumulator = LossAccumulator(loss_spec)
+    boundary_counts = BinaryCounts() if has_boundary else None
+    loss_accumulator = LossAccumulator(loss_spec, target_spec=resolved_target)
     raw_aoi_map = getattr(dataset, "aoi_by_tile_id", None) if collect_per_aoi else None
     aoi_by_tile_id: dict[str, str] = (
         dict(raw_aoi_map) if isinstance(raw_aoi_map, dict) else {}
@@ -228,20 +235,27 @@ def _evaluate_model_with_breakdown(
             valid = valid.to(device, non_blocking=device.type == "cuda")
             logits = model(images)
             loss_accumulator.update(logits, targets, valid)
-            counts.update(logits, targets, valid, threshold)
+            counts.update(logits[:, 0:1], targets[:, 0:1], valid, threshold)
+            if boundary_counts is not None:
+                boundary_counts.update(logits[:, 1:2], targets[:, 1:2], valid, 0.5)
             for index, tile_id in enumerate(tile_ids):
                 if collect_per_aoi:
                     aoi = aoi_by_tile_id.get(tile_id)
                     if aoi is not None:
                         if aoi not in aoi_counts:
                             aoi_counts[aoi] = BinaryCounts()
-                            aoi_losses[aoi] = LossAccumulator(loss_spec)
+                            aoi_losses[aoi] = LossAccumulator(
+                                loss_spec, target_spec=resolved_target
+                            )
                             aoi_sample_counts[aoi] = 0
                         tile_logits = logits[index : index + 1]
                         tile_targets = targets[index : index + 1]
                         tile_valid = valid[index : index + 1]
                         aoi_counts[aoi].update(
-                            tile_logits, tile_targets, tile_valid, threshold
+                            tile_logits[:, 0:1],
+                            tile_targets[:, 0:1],
+                            tile_valid,
+                            threshold,
                         )
                         aoi_losses[aoi].update(tile_logits, tile_targets, tile_valid)
                         aoi_sample_counts[aoi] += 1
@@ -263,6 +277,12 @@ def _evaluate_model_with_breakdown(
         "sample_count": len(dataset),
         **counts.as_metrics(),
     }
+    if boundary_counts is not None:
+        bnd_metrics = boundary_counts.as_metrics()
+        metrics["boundary_iou"] = bnd_metrics["iou"]
+        metrics["boundary_dice"] = bnd_metrics["dice"]
+        metrics["boundary_precision"] = bnd_metrics["precision"]
+        metrics["boundary_recall"] = bnd_metrics["recall"]
     metrics_by_aoi: dict[str, dict[str, float | int]] = {}
     for aoi in sorted(aoi_counts):
         aoi_entry: dict[str, float | int] = {
@@ -284,19 +304,21 @@ def evaluate_model(
     num_workers: int,
     threshold: float,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     capture_count: int = DEFAULT_GALLERY_COUNT,
     gallery_seed: int = DEFAULT_GALLERY_SEED,
 ) -> tuple[dict[str, float | int], list[PredictionExample]]:
     """Evaluate a model using nodata-aware micro-aggregated pixel metrics.
 
     Args:
-        model: Model returning one building logit channel per pixel.
+        model: Model returning foreground (and optional boundary) logits.
         dataset: Non-augmented validation or test dataset.
         device: Explicit device used for inference.
         batch_size: Number of images per evaluation batch.
         num_workers: Number of data-loader worker processes.
         threshold: Probability threshold used to classify foreground.
         loss_spec: Configured segmentation loss used to compute split loss.
+        target_spec: Optional target formulation specification.
         capture_count: Maximum number of examples to retain for a gallery.
         gallery_seed: Seed used to sample foreground and empty tiles reproducibly.
 
@@ -315,6 +337,7 @@ def evaluate_model(
         num_workers=num_workers,
         threshold=threshold,
         loss_spec=loss_spec,
+        target_spec=target_spec,
         capture_count=capture_count,
         gallery_seed=gallery_seed,
         collect_per_aoi=False,
@@ -388,11 +411,15 @@ def evaluate_checkpoint(
         if run_metadata_path.is_file()
         else None
     )
+    target_spec = target_spec_from_config(config["training"])
     dataset = SpaceNetDataset(
         manifest_path,
         split,
         image_scale=float(config["dataset"]["image_scale"]),
         augment=False,
+        target_mode=target_spec.mode,
+        boundary_width_px=target_spec.boundary_width_px,
+        contact_gap_px=target_spec.contact_gap_px,
     )
     logger.info(
         "Evaluation data ready: snapshot=%s split=%s tiles=%d",
@@ -423,6 +450,7 @@ def evaluate_checkpoint(
         num_workers=int(config["dataset"]["num_workers"]),
         threshold=resolved_threshold,
         loss_spec=loss_spec_from_config(config["training"]),
+        target_spec=target_spec,
         capture_count=gallery_count,
         gallery_seed=gallery_seed,
     )
@@ -539,11 +567,15 @@ def tune_validation_threshold(
         if best_metadata_path.is_file()
         else None
     )
+    target_spec = target_spec_from_config(config["training"])
     dataset = SpaceNetDataset(
         manifest_path,
         "validation",
         image_scale=float(config["dataset"]["image_scale"]),
         augment=False,
+        target_mode=target_spec.mode,
+        boundary_width_px=target_spec.boundary_width_px,
+        contact_gap_px=target_spec.contact_gap_px,
     )
     check_local_evaluation_resources(
         device_type=device.type,
@@ -571,7 +603,7 @@ def tune_validation_threshold(
             valid = valid.to(device, non_blocking=device.type == "cuda")
             logits = model(images)
             for value, counter in accumulators.items():
-                counter.update(logits, targets, valid, threshold=value)
+                counter.update(logits[:, 0:1], targets[:, 0:1], valid, threshold=value)
 
     candidates: list[ThresholdCandidateRecord] = []
     for value in unique_thresholds:

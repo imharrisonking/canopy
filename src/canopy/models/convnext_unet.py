@@ -49,6 +49,7 @@ class ConvNeXtUNet(PretrainedSegmentationModel):
         pretrained: bool,
         normalize_imagenet: bool,
         in_channels: int = RGB_IN_CHANNELS,
+        out_channels: int = BINARY_OUTPUT_CHANNELS,
         decoder_channels: tuple[int, int, int, int] = DEFAULT_DECODER_CHANNELS,
     ) -> None:
         """Initialize the ConvNeXt encoder stages, U-Net decoder, and output head.
@@ -75,7 +76,10 @@ class ConvNeXtUNet(PretrainedSegmentationModel):
             normalize_imagenet=normalize_imagenet,
         )
         validate_decoder_channels(decoder_channels)
+        if out_channels < 1:
+            raise ValueError("out_channels must be positive")
         self.backbone = backbone
+        self.out_channels = out_channels
         self.decoder_channels = decoder_channels
 
         match backbone:
@@ -106,9 +110,7 @@ class ConvNeXtUNet(PretrainedSegmentationModel):
         self.decoder1 = UpBlock(decoder_channels[1], c1, decoder_channels[2])
         self.half_refine = DoubleConv(decoder_channels[2], decoder_channels[3])
         self.final_refine = DoubleConv(decoder_channels[3], decoder_channels[3])
-        self.output = nn.Conv2d(
-            decoder_channels[3], BINARY_OUTPUT_CHANNELS, kernel_size=1
-        )
+        self.output = nn.Conv2d(decoder_channels[3], out_channels, kernel_size=1)
 
     def forward(self, inputs: Tensor) -> Tensor:
         """Return binary building logits aligned to the input image grid.

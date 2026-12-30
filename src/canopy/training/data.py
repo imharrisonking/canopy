@@ -6,6 +6,7 @@ import concurrent.futures
 import json
 import os
 import random
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,8 +17,14 @@ from torch import Tensor
 from torch.nn import functional
 from torch.utils.data import Dataset
 
+from canopy.data.instances import (
+    DEFAULT_BOUNDARY_WIDTH_PX,
+    DEFAULT_CONTACT_GAP_PX,
+    rasterize_boundary_target_from_geometries,
+)
 from canopy.data.spacenet_manifest import SplitName
-from canopy.training.config import AugmentationConfig
+from canopy.data.spacenet_masks import read_projected_footprints
+from canopy.training.config import AugmentationConfig, TargetMode
 
 type TileSample = tuple[Tensor, Tensor, Tensor, str]
 
@@ -32,6 +39,7 @@ class _Sample:
     tile_id: str
     image_path: Path
     mask_path: Path
+    label_path: Path | None = None
     aoi: str = "unknown"
 
 
@@ -152,7 +160,7 @@ def apply_scale_augmentation(
     src_left, dst_left, copy_w = _axis_crop_or_pad(scaled_w, width)
 
     out_image = torch.zeros((channels, height, width), dtype=image.dtype)
-    out_target = torch.zeros((1, height, width), dtype=target.dtype)
+    out_target = torch.zeros((target.shape[0], height, width), dtype=target.dtype)
     out_valid = torch.zeros((1, height, width), dtype=valid.dtype)
 
     out_image[:, dst_top : dst_top + copy_h, dst_left : dst_left + copy_w] = (
@@ -276,6 +284,9 @@ class SpaceNetDataset(Dataset[TileSample]):
         image_scale: float,
         augment: bool = False,
         augmentation: AugmentationConfig | None = None,
+        target_mode: TargetMode = TargetMode.BINARY,
+        boundary_width_px: int = DEFAULT_BOUNDARY_WIDTH_PX,
+        contact_gap_px: int = DEFAULT_CONTACT_GAP_PX,
     ) -> None:
         """Index all samples for one split and validate image/mask alignment.
 
@@ -317,6 +328,9 @@ class SpaceNetDataset(Dataset[TileSample]):
         }
         self.split = split
         self.image_scale = image_scale
+        self.target_mode = target_mode
+        self.boundary_width_px = boundary_width_px
+        self.contact_gap_px = contact_gap_px
         requested_aug = (
             augmentation
             if augmentation is not None
@@ -343,8 +357,11 @@ class SpaceNetDataset(Dataset[TileSample]):
             sorted({sample.aoi for sample in self.samples})
         )
         self.resolution: tuple[int, int] | None = None
+        self._boundary_targets_compressed: list[bytes] = []
 
-        def _validate_sample_alignment(sample: _Sample) -> tuple[int, int]:
+        def _validate_sample_alignment(
+            sample: _Sample,
+        ) -> tuple[tuple[int, int], bytes | None]:
             with (
                 rasterio.open(sample.image_path) as image,
                 rasterio.open(sample.mask_path) as mask,
@@ -361,25 +378,49 @@ class SpaceNetDataset(Dataset[TileSample]):
                     raise ValueError(
                         f"Image/mask grids are not aligned for {sample.tile_id}"
                     )
-                return (int(image.shape[0]), int(image.shape[1]))
+                compressed_boundary: bytes | None = None
+                if self.target_mode is TargetMode.FOREGROUND_BOUNDARY:
+                    if sample.label_path is None:
+                        raise ValueError(
+                            f"Sample {sample.tile_id} is missing 'labels' GeoJSON "
+                            "required for target_mode='foreground_boundary'"
+                        )
+                    if image.crs is None:
+                        raise ValueError(f"Image {sample.image_path} has no CRS")
+                    geometries = read_projected_footprints(sample.label_path, image.crs)
+                    boundary_mask = rasterize_boundary_target_from_geometries(
+                        geometries,
+                        height=int(image.shape[0]),
+                        width=int(image.shape[1]),
+                        transform=image.transform,
+                        valid=image.dataset_mask() > 0,
+                        boundary_width_px=self.boundary_width_px,
+                        contact_gap_px=self.contact_gap_px,
+                    )
+                    compressed_boundary = zlib.compress(
+                        boundary_mask.tobytes(), level=1
+                    )
+                return (int(image.shape[0]), int(image.shape[1])), compressed_boundary
 
         if len(self.samples) <= 4:
-            shapes = [_validate_sample_alignment(sample) for sample in self.samples]
+            inspected = [_validate_sample_alignment(sample) for sample in self.samples]
         else:
             workers = max(1, min(16, (os.cpu_count() or 4) * 4, len(self.samples)))
             with concurrent.futures.ThreadPoolExecutor(
                 max_workers=workers,
                 thread_name_prefix="canopy-verify",
             ) as executor:
-                shapes = list(executor.map(_validate_sample_alignment, self.samples))
+                inspected = list(executor.map(_validate_sample_alignment, self.samples))
 
-        for shape in shapes:
+        for shape, compressed_boundary in inspected:
             if self.resolution is None:
                 self.resolution = shape
             elif shape != self.resolution:
                 raise ValueError(
                     "All samples in a split must share one image resolution"
                 )
+            if compressed_boundary is not None:
+                self._boundary_targets_compressed.append(compressed_boundary)
 
     def _resolve_sample(
         self, entry: dict[str, object], *, default_aoi: str = "unknown"
@@ -404,6 +445,15 @@ class SpaceNetDataset(Dataset[TileSample]):
                 raise TypeError("Image and mask paths must be strings")
             image_path = (self.root / image).resolve(strict=True)
             mask_path = (self.root / mask).resolve(strict=True)
+            raw_labels = entry.get("labels")
+            label_path: Path | None = None
+            if isinstance(raw_labels, str) and raw_labels.strip():
+                candidate_label = (self.root / raw_labels).resolve(strict=True)
+                if not candidate_label.is_relative_to(self.root):
+                    raise ValueError(
+                        f"Sample label path must stay inside snapshot: {tile_id}"
+                    )
+                label_path = candidate_label
             raw_aoi = entry.get("aoi")
             aoi = (
                 raw_aoi.strip()
@@ -418,7 +468,7 @@ class SpaceNetDataset(Dataset[TileSample]):
             self.root
         ):
             raise ValueError(f"Sample paths must stay inside snapshot: {tile_id}")
-        return _Sample(tile_id, image_path, mask_path, aoi=aoi)
+        return _Sample(tile_id, image_path, mask_path, label_path=label_path, aoi=aoi)
 
     def __len__(self) -> int:
         """Return the number of paired samples in the selected split.
@@ -444,7 +494,18 @@ class SpaceNetDataset(Dataset[TileSample]):
         with rasterio.open(sample.mask_path) as mask_source:
             mask_array = mask_source.read(1)
         image = torch.from_numpy(image_array / self.image_scale)
-        target = torch.from_numpy((mask_array == 1).astype(np.float32))[None, ...]
+        fg_target = torch.from_numpy((mask_array == 1).astype(np.float32))[None, ...]
+        if self.target_mode is TargetMode.FOREGROUND_BOUNDARY:
+            raw_boundary = np.frombuffer(
+                zlib.decompress(self._boundary_targets_compressed[index]),
+                dtype=np.uint8,
+            ).reshape(mask_array.shape)
+            bnd_target = torch.from_numpy((raw_boundary == 1).astype(np.float32))[
+                None, ...
+            ]
+            target = torch.cat((fg_target, bnd_target), dim=0)
+        else:
+            target = fg_target
         valid = torch.from_numpy(((mask_array != 255) & observed).astype(np.float32))[
             None, ...
         ]

@@ -10,6 +10,8 @@ from canopy.training.config import (
     DEFAULT_DICE_SMOOTH,
     BCEDiceLossSpec,
     LossSpec,
+    TargetMode,
+    TargetSpec,
     WeightedBCELossSpec,
 )
 
@@ -124,28 +126,29 @@ def masked_soft_dice_loss(
     return 1.0 - dice_score, valid_count
 
 
-def compute_segmentation_loss(
+def _boundary_loss_spec(loss_spec: LossSpec, target_spec: TargetSpec) -> LossSpec:
+    """Derive the boundary-channel loss spec matching the foreground objective."""
+    match loss_spec:
+        case WeightedBCELossSpec():
+            return WeightedBCELossSpec(
+                positive_weight=target_spec.boundary_positive_weight
+            )
+        case BCEDiceLossSpec(dice_weight=dice_weight, smooth=smooth):
+            return BCEDiceLossSpec(
+                positive_weight=target_spec.boundary_positive_weight,
+                dice_weight=dice_weight,
+                smooth=smooth,
+            )
+
+
+def _compute_single_channel_loss(
     logits: Tensor,
     target: Tensor,
     valid: Tensor,
     *,
     loss_spec: LossSpec,
 ) -> tuple[Tensor, int]:
-    """Compute the configured nodata-aware training loss over observed pixels.
-
-    Args:
-        logits: Raw model outputs with one channel per pixel.
-        target: Binary reference mask with the same shape as the logits.
-        valid: Mask identifying observed pixels; nodata pixels are false/zero.
-        loss_spec: Validated loss specification.
-
-    Returns:
-        Mean batch loss tensor and observed pixel count. A zero count returns
-        a zero-valued tensor connected to the logits.
-
-    Raises:
-        ValueError: If input shapes or loss hyperparameters are invalid.
-    """
+    """Compute the configured nodata-aware loss on one logit/target channel."""
     match loss_spec:
         case WeightedBCELossSpec(positive_weight=positive_weight):
             bce_sum, valid_count = masked_binary_cross_entropy_sum(
@@ -171,17 +174,61 @@ def compute_segmentation_loss(
             return (1.0 - dice_weight) * bce_mean + dice_weight * dice_loss, valid_count
 
 
-class LossAccumulator:
-    """Accumulate split-level micro loss consistently across batches.
+def compute_segmentation_loss(
+    logits: Tensor,
+    target: Tensor,
+    valid: Tensor,
+    *,
+    loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
+) -> tuple[Tensor, int]:
+    """Compute the configured nodata-aware training loss over observed pixels.
 
-    For ``weighted_bce_with_logits``, averages pixel BCE over all observed
-    pixels in the split. For ``bce_dice``, combines the split-micro BCE mean
-    with the split-micro soft Dice loss so validation and test losses are
-    independent of evaluation batch size.
+    Supports both single-channel binary masks and two-channel
+    ``foreground_boundary`` targets. For ``foreground_boundary``, computes the
+    weighted mean ``(fg_loss + boundary_weight * bnd_loss) / (1 + boundary_weight)``.
+
+    Args:
+        logits: Raw model outputs with shape ``(B, C, H, W)``.
+        target: Binary reference mask(s) with the same shape as ``logits``.
+        valid: Observed-pixel mask of shape ``(B, 1, H, W)``.
+        loss_spec: Validated loss specification.
+        target_spec: Optional target formulation specification. Defaults to
+            single-channel binary mode.
+
+    Returns:
+        Mean batch loss tensor and observed pixel count. A zero count returns
+        a zero-valued tensor connected to the logits.
+
+    Raises:
+        ValueError: If input shapes or loss hyperparameters are invalid.
     """
+    resolved_target = target_spec or TargetSpec()
+    if resolved_target.mode is TargetMode.BINARY:
+        return _compute_single_channel_loss(logits, target, valid, loss_spec=loss_spec)
+    if logits.shape != target.shape or logits.shape[1] != 2:
+        raise ValueError(
+            "foreground_boundary loss requires (B, 2, H, W) logits and targets"
+        )
+    fg_loss, valid_count = _compute_single_channel_loss(
+        logits[:, 0:1], target[:, 0:1], valid, loss_spec=loss_spec
+    )
+    if not valid_count:
+        return fg_loss, 0
+    bnd_loss, _ = _compute_single_channel_loss(
+        logits[:, 1:2],
+        target[:, 1:2],
+        valid,
+        loss_spec=_boundary_loss_spec(loss_spec, resolved_target),
+    )
+    weight = resolved_target.boundary_weight
+    return (fg_loss + weight * bnd_loss) / (1.0 + weight), valid_count
+
+
+class _ChannelLossAccumulator:
+    """Split-micro loss accumulator for a single binary logit channel."""
 
     def __init__(self, loss_spec: LossSpec) -> None:
-        """Initialize empty accumulators for one split."""
         self._loss_spec = loss_spec
         self._bce_sum = 0.0
         self._valid_count = 0
@@ -190,20 +237,9 @@ class LossAccumulator:
 
     @property
     def valid_count(self) -> int:
-        """Total number of observed pixels accumulated so far."""
         return self._valid_count
 
     def update(self, logits: Tensor, target: Tensor, valid: Tensor) -> int:
-        """Accumulate loss statistics from one batch without tracking gradients.
-
-        Args:
-            logits: Raw model outputs for the batch.
-            target: Binary reference mask for the batch.
-            valid: Mask identifying observed pixels.
-
-        Returns:
-            Number of observed pixels contributed by this batch.
-        """
         with torch.no_grad():
             bce_sum, batch_valid = masked_binary_cross_entropy_sum(
                 logits,
@@ -224,14 +260,6 @@ class LossAccumulator:
             return batch_valid
 
     def mean_loss(self) -> float:
-        """Compute the aggregate split loss over all accumulated batches.
-
-        Returns:
-            Scalar split loss matching the configured ``loss_spec``.
-
-        Raises:
-            ValueError: If no observed pixels were accumulated.
-        """
         if self._valid_count == 0:
             raise ValueError("Cannot compute loss with zero observed pixels")
         bce_mean = self._bce_sum / self._valid_count
@@ -244,3 +272,69 @@ class LossAccumulator:
                     / (self._dice_cardinality + smooth)
                 )
                 return (1.0 - dice_weight) * bce_mean + dice_weight * dice_loss
+
+
+class LossAccumulator:
+    """Accumulate split-level micro loss consistently across batches.
+
+    For ``weighted_bce_with_logits``, averages pixel BCE over all observed
+    pixels in the split. For ``bce_dice``, combines the split-micro BCE mean
+    with the split-micro soft Dice loss so validation and test losses are
+    independent of evaluation batch size. Supports both binary and
+    ``foreground_boundary`` target formulations.
+    """
+
+    def __init__(
+        self,
+        loss_spec: LossSpec,
+        *,
+        target_spec: TargetSpec | None = None,
+    ) -> None:
+        """Initialize empty accumulators for one split."""
+        self._target_spec = target_spec or TargetSpec()
+        self._foreground = _ChannelLossAccumulator(loss_spec)
+        self._boundary = (
+            _ChannelLossAccumulator(_boundary_loss_spec(loss_spec, self._target_spec))
+            if self._target_spec.mode is TargetMode.FOREGROUND_BOUNDARY
+            else None
+        )
+
+    @property
+    def valid_count(self) -> int:
+        """Total number of observed pixels accumulated so far."""
+        return self._foreground.valid_count
+
+    def update(self, logits: Tensor, target: Tensor, valid: Tensor) -> int:
+        """Accumulate loss statistics from one batch without tracking gradients.
+
+        Args:
+            logits: Raw model outputs for the batch.
+            target: Binary reference mask(s) for the batch.
+            valid: Mask identifying observed pixels.
+
+        Returns:
+            Number of observed pixels contributed by this batch.
+        """
+        if self._boundary is None:
+            return self._foreground.update(logits, target, valid)
+        batch_valid = self._foreground.update(logits[:, 0:1], target[:, 0:1], valid)
+        if batch_valid:
+            self._boundary.update(logits[:, 1:2], target[:, 1:2], valid)
+        return batch_valid
+
+    def mean_loss(self) -> float:
+        """Compute the aggregate split loss over all accumulated batches.
+
+        Returns:
+            Scalar split loss matching the configured ``loss_spec`` and
+            ``target_spec``.
+
+        Raises:
+            ValueError: If no observed pixels were accumulated.
+        """
+        fg_loss = self._foreground.mean_loss()
+        if self._boundary is None:
+            return fg_loss
+        bnd_loss = self._boundary.mean_loss()
+        weight = self._target_spec.boundary_weight
+        return (fg_loss + weight * bnd_loss) / (1.0 + weight)

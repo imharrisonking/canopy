@@ -13,7 +13,10 @@ from canopy.models.spec import RGB_IN_CHANNELS, SegFormerBackbone
 
 
 def _build_offline_segformer_config(
-    backbone: SegFormerBackbone, *, in_channels: int
+    backbone: SegFormerBackbone,
+    *,
+    in_channels: int,
+    out_channels: int = BINARY_OUTPUT_CHANNELS,
 ) -> SegformerConfig:
     """Build a deterministic offline SegFormer config matching pretrained weights.
 
@@ -42,7 +45,7 @@ def _build_offline_segformer_config(
                 layer_norm_eps=1e-6,
                 decoder_hidden_size=64,
                 reshape_last_stage=True,
-                num_labels=BINARY_OUTPUT_CHANNELS,
+                num_labels=out_channels,
             )
         case SegFormerBackbone.MIT_B0:
             hidden_sizes = [32, 64, 160, 256]
@@ -70,7 +73,7 @@ def _build_offline_segformer_config(
         layer_norm_eps=1e-6,
         decoder_hidden_size=256,
         reshape_last_stage=True,
-        num_labels=BINARY_OUTPUT_CHANNELS,
+        num_labels=out_channels,
     )
 
 
@@ -96,6 +99,7 @@ class SegFormerSegmentation(PretrainedSegmentationModel):
         pretrained: bool,
         normalize_imagenet: bool,
         in_channels: int = RGB_IN_CHANNELS,
+        out_channels: int = BINARY_OUTPUT_CHANNELS,
     ) -> None:
         """Initialize the SegFormer Mix-Transformer encoder and All-MLP decoder.
 
@@ -122,16 +126,21 @@ class SegFormerSegmentation(PretrainedSegmentationModel):
             raise ValueError(
                 "SegFormer 'tiny' variant does not have pretrained weights"
             )
+        if out_channels < 1:
+            raise ValueError("out_channels must be positive")
         self.backbone = backbone
+        self.out_channels = out_channels
 
         if pretrained:
             self.model = SegformerForSemanticSegmentation.from_pretrained(
                 backbone.value,
-                num_labels=BINARY_OUTPUT_CHANNELS,
+                num_labels=out_channels,
                 ignore_mismatched_sizes=True,
             )
         else:
-            config = _build_offline_segformer_config(backbone, in_channels=in_channels)
+            config = _build_offline_segformer_config(
+                backbone, in_channels=in_channels, out_channels=out_channels
+            )
             self.model = SegformerForSemanticSegmentation(config)
 
     def forward(self, inputs: Tensor) -> Tensor:

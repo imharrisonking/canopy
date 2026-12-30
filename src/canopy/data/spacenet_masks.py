@@ -117,7 +117,7 @@ def _extract_polygon_geometries(
     )
 
 
-def _read_projected_footprints(
+def read_projected_footprints(
     label_path: Path,
     destination_crs: CRS,
 ) -> list[Polygon | MultiPolygon]:
@@ -217,7 +217,7 @@ def write_footprint_mask(
             not rasterize onto valid image pixels, or rasterization fails.
         OSError: If inputs cannot be read or the mask cannot be written.
     """
-    geometries = _read_projected_footprints(label_path, tile.crs)
+    geometries = read_projected_footprints(label_path, tile.crs)
     annotation_count = len(geometries)
     with rasterio.open(tile.source.image_path) as image:
         valid = image.dataset_mask() > 0

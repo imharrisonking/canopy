@@ -684,6 +684,94 @@ def compare_remote(
     gpu=MODAL_GPU,
     cpu=MODAL_CPU_CORES,
     memory=MODAL_MEMORY_MIB,
+    timeout=PILOT_EVALUATION_TIMEOUT_SECONDS * 2,
+    volumes={str(VOLUME_ROOT): VOLUME},
+)
+def evaluate_instances_remote(
+    manifest_relative_path: str,
+    *,
+    split: str = EvaluationSplit.VALIDATION.value,
+    run_id: str = "",
+    baseline_run_path: str = "",
+    boundary_run_path: str = "",
+    checkpoint_run_path: str = "",
+    tune_thresholds: bool = False,
+    baseline_fg_threshold: float | None = None,
+    boundary_fg_threshold: float | None = None,
+    boundary_threshold: float | None = None,
+    preview_count: int = 8,
+) -> str:
+    """Run instance threshold tuning or paired baseline-vs-boundary eval on Modal GPU."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    from canopy.evaluation.instances import (
+        compare_instance_checkpoints,
+        evaluate_instance_checkpoint,
+        tune_instance_thresholds,
+    )
+    from canopy.training.engine import resolve_device
+
+    manifest_path = _relative_volume_path(manifest_relative_path)
+    device = resolve_device(DeviceType.CUDA)
+    out_id = _validate_run_id(run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ"))
+    output_dir = VOLUME_ROOT / "comparisons" / out_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if baseline_run_path and boundary_run_path:
+        base_ckpt = _relative_volume_path(baseline_run_path) / "best_model.pt"
+        bnd_ckpt = _relative_volume_path(boundary_run_path) / "best_model.pt"
+        report_path = compare_instance_checkpoints(
+            manifest_path,
+            base_ckpt,
+            bnd_ckpt,
+            device=device,
+            split=split,  # type: ignore[arg-type]
+            output_dir=output_dir,
+            baseline_fg_threshold=baseline_fg_threshold,
+            boundary_fg_threshold=boundary_fg_threshold,
+            boundary_threshold=boundary_threshold,
+            preview_count=preview_count,
+        )
+        VOLUME.commit()
+        return _volume_relative_path(report_path.parent, VOLUME_ROOT)
+
+    if not checkpoint_run_path:
+        raise ValueError(
+            "Provide checkpoint_run_path or both baseline_run_path and boundary_run_path"
+        )
+    ckpt = _relative_volume_path(checkpoint_run_path) / "best_model.pt"
+    if tune_thresholds:
+        sweep = tune_instance_thresholds(manifest_path, ckpt, device=device)
+        out_file = output_dir / "instance-threshold-sweep.json"
+        out_file.write_text(
+            json.dumps(sweep, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    else:
+        report = evaluate_instance_checkpoint(
+            manifest_path,
+            ckpt,
+            device=device,
+            split=split,  # type: ignore[arg-type]
+            fg_threshold=baseline_fg_threshold or boundary_fg_threshold,
+            boundary_threshold=boundary_threshold,
+        )
+        out_file = output_dir / "instance-metrics.json"
+        out_file.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    VOLUME.commit()
+    return _volume_relative_path(output_dir, VOLUME_ROOT)
+
+
+@app.function(
+    image=IMAGE,
+    gpu=MODAL_GPU,
+    cpu=MODAL_CPU_CORES,
+    memory=MODAL_MEMORY_MIB,
     timeout=BENCHMARK_TIMEOUT_SECONDS,
     volumes={str(VOLUME_ROOT): VOLUME},
 )
@@ -856,6 +944,11 @@ def main(
     run_path: str = "",
     split: str = DEFAULT_MODAL_SPLIT,
     threshold: float = -1.0,
+    boundary_threshold: float = -1.0,
+    baseline_run_path: str = "",
+    boundary_run_path: str = "",
+    baseline_fg_threshold: float = -1.0,
+    boundary_fg_threshold: float = -1.0,
     tune_threshold: bool = False,
     allow_cross_snapshot: bool = False,
     candidates: str = "",
@@ -953,6 +1046,25 @@ def main(
             allow_cross_snapshot=allow_cross_snapshot,
         )
         print(f"Evaluation report in Modal Volume: {report_path}")
+    elif action == ModalAction.EVALUATE_INSTANCES:
+        invocation_id = run_id or datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+        base_fg = None if baseline_fg_threshold < 0.0 else baseline_fg_threshold
+        bnd_fg = None if boundary_fg_threshold < 0.0 else boundary_fg_threshold
+        bnd_thr = None if boundary_threshold < 0.0 else boundary_threshold
+        result_dir = evaluate_instances_remote.remote(
+            manifest,
+            split=split,
+            run_id=invocation_id,
+            baseline_run_path=baseline_run_path,
+            boundary_run_path=boundary_run_path,
+            checkpoint_run_path=run_path,
+            tune_thresholds=tune_threshold,
+            baseline_fg_threshold=base_fg,
+            boundary_fg_threshold=bnd_fg,
+            boundary_threshold=bnd_thr,
+            preview_count=gallery_count,
+        )
+        print(f"Instance evaluation directory in Modal Volume: {result_dir}")
     elif action == ModalAction.COMPARE:
         if not candidates.strip():
             raise ValueError(

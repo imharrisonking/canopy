@@ -34,9 +34,11 @@ from canopy.training.config import (
     LossSpec,
     LRSchedulerMode,
     PrecisionMode,
+    TargetSpec,
     augmentation_config_from_dataset,
     load_experiment_config,
     loss_spec_from_config,
+    target_spec_from_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, SplitName, build_data_loader
@@ -455,6 +457,7 @@ def train_model(
 
     _reset_peak_cuda_memory(device)
     loss_spec = loss_spec_from_config(config["training"])
+    target_spec = target_spec_from_config(config["training"])
     history_path = run_dir / "history.jsonl"
     for epoch in range(start_epoch, total_epochs + 1):
         epoch_started = time.perf_counter()
@@ -466,6 +469,7 @@ def train_model(
             optimizer,
             device,
             loss_spec=loss_spec,
+            target_spec=target_spec,
             threshold=float(config["training"]["threshold"]),
             runtime_options=runtime_options,
             grad_scaler=grad_scaler,
@@ -480,6 +484,7 @@ def train_model(
             num_workers=int(config["dataset"]["num_workers"]),
             threshold=float(config["training"]["threshold"]),
             loss_spec=loss_spec,
+            target_spec=target_spec,
         )
         val_iou = float(validation_metrics["iou"])
         val_loss = float(validation_metrics["loss"])
@@ -567,13 +572,18 @@ def _make_dataset(
         config: Validated experiment configuration.
 
     Returns:
-        Dataset configured with the saved normalization and augmentation policy.
+        Dataset configured with the saved normalization, augmentation, and
+        target formulation policy.
     """
+    target_spec = target_spec_from_config(config["training"])
     return SpaceNetDataset(
         manifest_path,
         split,
         image_scale=float(config["dataset"]["image_scale"]),
         augmentation=augmentation_config_from_dataset(config["dataset"]),
+        target_mode=target_spec.mode,
+        boundary_width_px=target_spec.boundary_width_px,
+        contact_gap_px=target_spec.contact_gap_px,
     )
 
 
@@ -586,6 +596,7 @@ def _train_epoch(
     device: torch.device,
     *,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -598,6 +609,7 @@ def _train_epoch(
         optimizer: Optimizer that updates model weights.
         device: Explicit compute device.
         loss_spec: Configured nodata-aware training objective.
+        target_spec: Optional target formulation specification.
         threshold: Probability threshold used for epoch metrics.
         runtime_options: Resolved AMP, layout, and compile settings.
         grad_scaler: Active or disabled AMP gradient scaler.
@@ -608,6 +620,7 @@ def _train_epoch(
     Raises:
         ValueError: If the split contains no observed pixels.
     """
+    resolved_target = target_spec or TargetSpec()
     model.train()
     loss_total = 0.0
     valid_total = 0
@@ -630,6 +643,7 @@ def _train_epoch(
                 targets,
                 valid,
                 loss_spec=loss_spec,
+                target_spec=resolved_target,
             )
             if not valid_count:
                 continue
@@ -642,7 +656,12 @@ def _train_epoch(
             optimizer.step()
         loss_total += float(loss.detach().item()) * valid_count
         valid_total += valid_count
-        counts.update(logits.detach().float(), targets, valid, threshold=threshold)
+        counts.update(
+            logits.detach().float()[:, 0:1],
+            targets[:, 0:1],
+            valid,
+            threshold=threshold,
+        )
     if not valid_total:
         raise ValueError("Training split contains no observed pixels")
     return {"loss": loss_total / valid_total, **counts.as_metrics()}

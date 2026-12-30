@@ -9,6 +9,7 @@ from enum import StrEnum
 from typing import ClassVar, Self
 
 RGB_IN_CHANNELS = 3
+DEFAULT_OUT_CHANNELS = 1
 DEFAULT_UNET_BASE_CHANNELS = 16
 
 
@@ -97,6 +98,7 @@ class BaseModelSpec(ABC):
 
     ARCHITECTURE: ClassVar[ModelArchitecture]
     in_channels: int
+    out_channels: int
     pretrained: bool
     input_normalization: InputNormalization
 
@@ -152,11 +154,14 @@ class UNetSpec(BaseModelSpec):
 
     base_channels: int
     in_channels: int = RGB_IN_CHANNELS
+    out_channels: int = DEFAULT_OUT_CHANNELS
 
     def __post_init__(self) -> None:
         """Validate channel counts upon construction."""
         if self.in_channels < 1:
             raise ValueError("in_channels must be positive")
+        if self.out_channels < 1:
+            raise ValueError("model.out_channels must be positive")
         if self.base_channels < 1:
             raise ValueError("model.base_channels must be positive")
 
@@ -180,12 +185,15 @@ class UNetSpec(BaseModelSpec):
 
     def to_config_dict(self) -> dict[str, object]:
         """Serialize U-Net settings for inference bundles and metadata."""
-        return {
+        payload: dict[str, object] = {
             "architecture": self.architecture.value,
             "in_channels": self.in_channels,
             "base_channels": self.base_channels,
             "input_normalization": self.input_normalization.value,
         }
+        if self.out_channels != DEFAULT_OUT_CHANNELS:
+            payload["out_channels"] = self.out_channels
+        return payload
 
     @classmethod
     def from_config(
@@ -196,6 +204,7 @@ class UNetSpec(BaseModelSpec):
     ) -> Self:
         """Parse and validate a ``UNetSpec`` from a ``[model]`` mapping."""
         in_channels = _parse_in_channels(model_config)
+        out_channels = _parse_out_channels(model_config)
         base_channels = _parse_required_int(model_config, "base_channels")
         pretrained = _parse_optional_bool(model_config, "pretrained", default=False)
         if allow_pretrained and pretrained:
@@ -205,7 +214,11 @@ class UNetSpec(BaseModelSpec):
         )
         if normalization is not InputNormalization.NONE:
             raise ValueError("model.input_normalization must be 'none' for plain unet")
-        return cls(base_channels=base_channels, in_channels=in_channels)
+        return cls(
+            base_channels=base_channels,
+            in_channels=in_channels,
+            out_channels=out_channels,
+        )
 
 
 @dataclass(frozen=True)
@@ -228,6 +241,7 @@ class PretrainedBackboneSpec[BackboneT: StrEnum](BaseModelSpec):
     pretrained: bool
     input_normalization: InputNormalization
     in_channels: int = RGB_IN_CHANNELS
+    out_channels: int = DEFAULT_OUT_CHANNELS
 
     def __post_init__(self) -> None:
         """Validate RGB channel contract and backbone enum type."""
@@ -236,6 +250,8 @@ class PretrainedBackboneSpec[BackboneT: StrEnum](BaseModelSpec):
                 f"{self.architecture.value} requires {RGB_IN_CHANNELS} RGB input "
                 f"channels; received {self.in_channels}"
             )
+        if self.out_channels < 1:
+            raise ValueError("model.out_channels must be positive")
         if not isinstance(self.backbone, self.BACKBONE_TYPE):
             valid = ", ".join(member.value for member in self.BACKBONE_TYPE)
             raise TypeError(
@@ -255,12 +271,15 @@ class PretrainedBackboneSpec[BackboneT: StrEnum](BaseModelSpec):
 
     def to_config_dict(self) -> dict[str, object]:
         """Serialize backbone model settings for inference bundles and metadata."""
-        return {
+        payload: dict[str, object] = {
             "architecture": self.architecture.value,
             "in_channels": self.in_channels,
             "backbone": self.backbone.value,
             "input_normalization": self.input_normalization.value,
         }
+        if self.out_channels != DEFAULT_OUT_CHANNELS:
+            payload["out_channels"] = self.out_channels
+        return payload
 
     @classmethod
     def _default_pretrained_for_backbone(cls, backbone: StrEnum) -> bool:
@@ -277,6 +296,7 @@ class PretrainedBackboneSpec[BackboneT: StrEnum](BaseModelSpec):
     ) -> Self:
         """Parse and validate a backbone model spec from a ``[model]`` mapping."""
         in_channels = _parse_in_channels(model_config)
+        out_channels = _parse_out_channels(model_config)
         backbone = _parse_backbone(
             model_config,
             architecture=cls.ARCHITECTURE,
@@ -299,6 +319,7 @@ class PretrainedBackboneSpec[BackboneT: StrEnum](BaseModelSpec):
             pretrained=pretrained,
             input_normalization=input_normalization,
             in_channels=in_channels,
+            out_channels=out_channels,
         )
 
 
@@ -466,6 +487,14 @@ def _parse_in_channels(model_config: Mapping[str, object]) -> int:
     if isinstance(raw_in_channels, bool) or not isinstance(raw_in_channels, int):
         raise TypeError("model.in_channels must be an integer")
     return raw_in_channels
+
+
+def _parse_out_channels(model_config: Mapping[str, object]) -> int:
+    """Extract and validate ``model.out_channels``, defaulting to binary (1)."""
+    raw_out_channels = model_config.get("out_channels", DEFAULT_OUT_CHANNELS)
+    if isinstance(raw_out_channels, bool) or not isinstance(raw_out_channels, int):
+        raise TypeError("model.out_channels must be an integer")
+    return raw_out_channels
 
 
 def _parse_required_int(model_config: Mapping[str, object], field_name: str) -> int:
