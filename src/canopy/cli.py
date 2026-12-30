@@ -1098,6 +1098,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="output directory for JSON reports and paired qualitative figures",
     )
     eval_instances.add_argument(
+        "--allow-cross-snapshot",
+        action="store_true",
+        help="permit evaluating a checkpoint on a different dataset snapshot than it trained on",
+    )
+    eval_instances.add_argument(
         OVERRIDE_FLAG,
         action="store_true",
         help="bypass the local host RAM guard for large CPU evaluations",
@@ -1159,6 +1164,7 @@ def _evaluate_instances(args: argparse.Namespace) -> int:
                 min_area_m2=args.min_area_m2,
                 adjoining_distance_m=args.adjoining_distance_m,
                 preview_count=args.preview_count,
+                allow_cross_snapshot=bool(args.allow_cross_snapshot),
                 allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
             )
             print(f"Paired instance comparison: {report_path}")
@@ -1180,6 +1186,7 @@ def _evaluate_instances(args: argparse.Namespace) -> int:
                 device=device,
                 min_area_m2=args.min_area_m2,
                 adjoining_distance_m=args.adjoining_distance_m,
+                allow_cross_snapshot=bool(args.allow_cross_snapshot),
                 allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
             )
             output_dir = (

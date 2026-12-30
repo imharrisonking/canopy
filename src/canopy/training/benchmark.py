@@ -44,9 +44,11 @@ from canopy.training.benchmark_policy import (
 from canopy.training.config import (
     ExperimentConfig,
     LossSpec,
+    TargetSpec,
     augmentation_config_from_dataset,
     load_experiment_config,
     loss_spec_from_config,
+    target_spec_from_config,
     validate_spatial_split_matches_manifest,
 )
 from canopy.training.data import SpaceNetDataset, build_data_loader
@@ -275,6 +277,7 @@ def _run_training_step(
     device: torch.device,
     *,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     threshold: float,
     counts: BinaryCounts,
     runtime_options: TrainingRuntimeOptions,
@@ -314,6 +317,7 @@ def _run_training_step(
             targets,
             valid,
             loss_spec=loss_spec,
+            target_spec=target_spec,
         )
         loss = loss_tensor if valid_count else None
     if loss is not None:
@@ -325,7 +329,12 @@ def _run_training_step(
             loss.backward()
             optimizer.step()
         _ = float(loss.detach().item())
-        counts.update(logits.detach().float(), targets, valid, threshold=threshold)
+        counts.update(
+            logits.detach().float()[:, 0:1],
+            targets[:, 0:1],
+            valid,
+            threshold=threshold,
+        )
     return int(images.shape[0])
 
 
@@ -337,6 +346,7 @@ def _measure_phase_breakdown(
     *,
     steps: int,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -384,6 +394,7 @@ def _measure_phase_breakdown(
                 targets,
                 valid,
                 loss_spec=loss_spec,
+                target_spec=target_spec,
             )
             loss = loss_tensor if valid_count else None
         _sync_device(device)
@@ -404,7 +415,12 @@ def _measure_phase_breakdown(
 
         if loss is not None:
             _ = float(loss.detach().item())
-            counts.update(logits.detach().float(), targets, valid, threshold=threshold)
+            counts.update(
+                logits.detach().float()[:, 0:1],
+                targets[:, 0:1],
+                valid,
+                threshold=threshold,
+            )
         _sync_device(device)
         t5 = time.perf_counter()
         metric_sync_s += t5 - t4
@@ -452,6 +468,7 @@ def _run_torch_profiler(
     output_dir: Path,
     *,
     loss_spec: LossSpec,
+    target_spec: TargetSpec | None = None,
     threshold: float,
     runtime_options: TrainingRuntimeOptions,
     grad_scaler: torch.amp.GradScaler,
@@ -490,6 +507,7 @@ def _run_torch_profiler(
                 optimizer,
                 device,
                 loss_spec=loss_spec,
+                target_spec=target_spec,
                 threshold=threshold,
                 counts=counts,
                 runtime_options=runtime_options,
@@ -743,12 +761,16 @@ def benchmark_training(
         device,
         repeats,
     )
+    target_spec = target_spec_from_config(config["training"])
     dataset_started = time.perf_counter()
     train_dataset = SpaceNetDataset(
         manifest_path,
         "train",
         image_scale=float(config["dataset"]["image_scale"]),
         augmentation=augmentation_config_from_dataset(config["dataset"]),
+        target_mode=target_spec.mode,
+        boundary_width_px=target_spec.boundary_width_px,
+        contact_gap_px=target_spec.contact_gap_px,
     )
     dataset_init_seconds = time.perf_counter() - dataset_started
 
@@ -840,6 +862,7 @@ def benchmark_training(
             optimizer,
             device,
             loss_spec=loss_spec,
+            target_spec=target_spec,
             threshold=threshold,
             counts=warmup_counts,
             runtime_options=runtime_options,
@@ -880,6 +903,7 @@ def benchmark_training(
                     optimizer,
                     device,
                     loss_spec=loss_spec,
+                    target_spec=target_spec,
                     threshold=threshold,
                     counts=repeat_counts,
                     runtime_options=runtime_options,
@@ -897,6 +921,7 @@ def benchmark_training(
                     optimizer,
                     device,
                     loss_spec=loss_spec,
+                    target_spec=target_spec,
                     threshold=threshold,
                     counts=repeat_counts,
                     runtime_options=runtime_options,
@@ -943,6 +968,7 @@ def benchmark_training(
         device,
         steps=phase_steps,
         loss_spec=loss_spec,
+        target_spec=target_spec,
         threshold=threshold,
         runtime_options=runtime_options,
         grad_scaler=grad_scaler,
@@ -972,6 +998,7 @@ def benchmark_training(
             device,
             benchmark_dir,
             loss_spec=loss_spec,
+            target_spec=target_spec,
             threshold=threshold,
             runtime_options=runtime_options,
             grad_scaler=grad_scaler,

@@ -36,7 +36,9 @@ from canopy.training.benchmark import (
 from canopy.training.config import (
     ExperimentConfig,
     PrecisionMode,
+    TargetMode,
     loss_spec_from_config,
+    target_spec_from_config,
     validate_experiment_config,
     validate_spatial_split_matches_manifest,
 )
@@ -486,6 +488,7 @@ def _evaluate_candidate_split(
     *,
     device: torch.device,
     threshold: float,
+    manifest_path: Path,
 ) -> tuple[
     dict[str, float | int],
     dict[str, dict[str, float | int]],
@@ -494,6 +497,20 @@ def _evaluate_candidate_split(
     dict[str, int],
 ]:
     """Run full-split evaluation in a self-contained scope so GPU tensors release."""
+    target_spec = target_spec_from_config(config["training"])
+    eval_dataset = (
+        dataset
+        if target_spec.mode is TargetMode.BINARY
+        else SpaceNetDataset(
+            manifest_path,
+            dataset.split,
+            image_scale=float(config["dataset"]["image_scale"]),
+            augment=False,
+            target_mode=target_spec.mode,
+            boundary_width_px=target_spec.boundary_width_px,
+            contact_gap_px=target_spec.contact_gap_px,
+        )
+    )
     model_spec = model_spec_from_config(config["model"])
     model = build_model(model_spec, load_pretrained=False).to(device)
     state_dict = torch.load(ckpt_path, map_location="cpu", weights_only=True)
@@ -503,7 +520,7 @@ def _evaluate_candidate_split(
     param_counts = count_parameters(model)
 
     loader = build_data_loader(
-        dataset,
+        eval_dataset,
         batch_size=int(config["dataset"]["batch_size"]),
         num_workers=int(config["dataset"]["num_workers"]),
         shuffle=False,
@@ -511,8 +528,8 @@ def _evaluate_candidate_split(
     )
     loss_spec = loss_spec_from_config(config["training"])
     split_counts = BinaryCounts()
-    loss_accumulator = LossAccumulator(loss_spec)
-    aoi_by_tile_id = dataset.aoi_by_tile_id
+    loss_accumulator = LossAccumulator(loss_spec, target_spec=target_spec)
+    aoi_by_tile_id = eval_dataset.aoi_by_tile_id
     aoi_counts: dict[str, BinaryCounts] = {}
     aoi_losses: dict[str, LossAccumulator] = {}
     aoi_sample_counts: dict[str, int] = {}
@@ -526,15 +543,17 @@ def _evaluate_candidate_split(
             valid = valid.to(device, non_blocking=device.type == "cuda")
             logits = model(images)
             loss_accumulator.update(logits, targets, valid)
-            split_counts.update(logits, targets, valid, threshold=threshold)
+            split_counts.update(
+                logits[:, 0:1], targets[:, 0:1], valid, threshold=threshold
+            )
             for idx, tile_id in enumerate(tile_ids):
                 tile_logits = logits[idx : idx + 1]
                 tile_targets = targets[idx : idx + 1]
                 tile_valid = valid[idx : idx + 1]
                 tile_counter = BinaryCounts()
                 tile_counter.update(
-                    tile_logits,
-                    tile_targets,
+                    tile_logits[:, 0:1],
+                    tile_targets[:, 0:1],
                     tile_valid,
                     threshold=threshold,
                 )
@@ -542,7 +561,9 @@ def _evaluate_candidate_split(
                 if aoi is not None:
                     if aoi not in aoi_counts:
                         aoi_counts[aoi] = BinaryCounts()
-                        aoi_losses[aoi] = LossAccumulator(loss_spec)
+                        aoi_losses[aoi] = LossAccumulator(
+                            loss_spec, target_spec=target_spec
+                        )
                         aoi_sample_counts[aoi] = 0
                     aoi_counts[aoi].true_positive += tile_counter.true_positive
                     aoi_counts[aoi].false_positive += tile_counter.false_positive
@@ -743,6 +764,7 @@ def compare_checkpoints(
                 config,
                 device=device,
                 threshold=resolved_threshold,
+                manifest_path=manifest_path,
             )
         )
         if device.type == "cuda":

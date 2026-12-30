@@ -62,11 +62,14 @@ DEFAULT_BOUNDARY_THRESHOLD_GRID: tuple[float, ...] = (
     0.75,
 )
 TILE_BORDER_CLIPPING_POLICY = (
-    "All pixels are scored in semantic metrics. For instance evaluation, "
-    "tile-border-touching slivers below min_area_m2 (default 10.0 m^2) are "
-    "excluded from both ground truth and predictions; substantial edge-clipped "
-    "buildings (>= min_area_m2) are retained in primary instance metrics and "
-    "isolated via a separate interior-only breakdown."
+    "All observed pixels are scored in semantic metrics. For instance "
+    "evaluation, ground-truth polygons are clipped to observed image pixels "
+    "(excluding image nodata), and all ground-truth and predicted buildings "
+    "below min_area_m2 (default 10.0 m^2, including tiny clipped border "
+    "slivers and tiny interior structures) are excluded from instance "
+    "matching; substantial edge-clipped buildings (>= min_area_m2) are "
+    "retained in primary instance metrics and isolated via a separate "
+    "interior-only breakdown."
 )
 
 logger = logging.getLogger(__name__)
@@ -654,11 +657,12 @@ def match_tile_instances(
 ) -> _TileMatchBreakdown:
     """Match predicted building instances to GT polygons on one tile.
 
-    Applies the documented tile-border clipping policy:
-    - Excludes tiny border slivers (``touches_tile_border and area_m2 < min_area_m2``)
-      and tiny predicted noise fragments (``area_m2 < min_area_m2``).
-    - When ``interior_only=True``, keeps only instances with
-      ``not touches_tile_border``.
+    Applies the documented instance-scoring and tile-border policy:
+    - Excludes all GT and predicted buildings with ``area_m2 < min_area_m2``
+      (including clipped border slivers and tiny interior structures).
+    - Keeps substantial border-clipped buildings (``>= min_area_m2``) unless
+      ``interior_only=True``, in which case only instances with
+      ``not touches_tile_border`` are scored.
 
     Args:
         gt_instances: Ground-truth instances extracted from tile GeoJSON.
@@ -921,6 +925,7 @@ def _load_checkpoint_and_predict_tiles(
     device: torch.device,
     split: Literal["validation", "test"],
     adjoining_distance_m: float = DEFAULT_ADJOINING_DISTANCE_M,
+    allow_cross_snapshot: bool = False,
     allow_heavy_local: bool = False,
     gt_cache: dict[str, TileInstances] | None = None,
 ) -> tuple[
@@ -941,6 +946,35 @@ def _load_checkpoint_and_predict_tiles(
     validate_experiment_config(config)
     validate_spatial_split_matches_manifest(config, manifest_path)
     target_spec = target_spec_from_config(config["training"])
+
+    manifest_payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_snapshot_id = str(manifest_payload.get("snapshot_id", "unknown"))
+    run_metadata_path = run_dir / "run.json"
+    run_metadata = (
+        json.loads(run_metadata_path.read_text(encoding="utf-8"))
+        if run_metadata_path.is_file()
+        else None
+    )
+    run_snapshot = (
+        run_metadata.get("dataset_snapshot_id")
+        if isinstance(run_metadata, dict)
+        else None
+    )
+    if run_snapshot is not None and str(run_snapshot) != manifest_snapshot_id:
+        if not allow_cross_snapshot:
+            raise ValueError(
+                f"Checkpoint {checkpoint_path.parent.name!r} trained on snapshot "
+                f"{str(run_snapshot)[:12]}, which differs from manifest "
+                f"{manifest_snapshot_id[:12]} (pass --allow-cross-snapshot to "
+                "explicitly permit cross-snapshot evaluation)"
+            )
+        logger.warning(
+            "Cross-snapshot instance evaluation enabled: checkpoint %r trained on %s "
+            "evaluated on manifest %s",
+            checkpoint_path.parent.name,
+            str(run_snapshot)[:12],
+            manifest_snapshot_id[:12],
+        )
 
     best_metadata_path = run_dir / "best_model.json"
     best_metadata = (
@@ -1191,6 +1225,7 @@ def evaluate_instance_checkpoint(
     min_area_m2: float = DEFAULT_MIN_INSTANCE_AREA_M2,
     adjoining_distance_m: float = DEFAULT_ADJOINING_DISTANCE_M,
     merge_split_overlap: float = DEFAULT_MERGE_SPLIT_OVERLAP,
+    allow_cross_snapshot: bool = False,
     allow_heavy_local: bool = False,
     gt_cache: dict[str, TileInstances] | None = None,
 ) -> InstanceEvaluationReport:
@@ -1213,6 +1248,7 @@ def evaluate_instance_checkpoint(
         device=device,
         split=split,
         adjoining_distance_m=adjoining_distance_m,
+        allow_cross_snapshot=allow_cross_snapshot,
         allow_heavy_local=allow_heavy_local,
         gt_cache=gt_cache,
     )
@@ -1303,6 +1339,7 @@ def tune_instance_thresholds(
     min_area_m2: float = DEFAULT_MIN_INSTANCE_AREA_M2,
     adjoining_distance_m: float = DEFAULT_ADJOINING_DISTANCE_M,
     merge_split_overlap: float = DEFAULT_MERGE_SPLIT_OVERLAP,
+    allow_cross_snapshot: bool = False,
     allow_heavy_local: bool = False,
     gt_cache: dict[str, TileInstances] | None = None,
 ) -> InstanceThresholdSweepReport:
@@ -1325,6 +1362,7 @@ def tune_instance_thresholds(
         device=device,
         split="validation",
         adjoining_distance_m=adjoining_distance_m,
+        allow_cross_snapshot=allow_cross_snapshot,
         allow_heavy_local=allow_heavy_local,
         gt_cache=gt_cache,
     )
@@ -1433,9 +1471,17 @@ def _select_paired_preview_tiles(
     if not adjoining_ids:
         adjoining_ids = [item["tile_id"] for item in baseline_per_tile]
 
-    # Category 1: clearest boundary-separation wins (fewer merges + higher F1).
+    # Category 1: clearest boundary-separation wins (fewer merges or higher F1, no net F1 drop).
     wins = sorted(
-        adjoining_ids,
+        [
+            tid
+            for tid in adjoining_ids
+            if (
+                bnd_by_id[tid]["merged_gt_count"] < base_by_id[tid]["merged_gt_count"]
+                and bnd_by_id[tid]["f1_50"] >= base_by_id[tid]["f1_50"]
+            )
+            or bnd_by_id[tid]["f1_50"] > base_by_id[tid]["f1_50"]
+        ],
         key=lambda tid: (
             base_by_id[tid]["merged_gt_count"] - bnd_by_id[tid]["merged_gt_count"],
             bnd_by_id[tid]["f1_50"] - base_by_id[tid]["f1_50"],
@@ -1445,7 +1491,12 @@ def _select_paired_preview_tiles(
     )
     # Category 2: honest regressions (more splits or lower F1 on boundary model).
     regressions = sorted(
-        adjoining_ids,
+        [
+            tid
+            for tid in adjoining_ids
+            if bnd_by_id[tid]["split_events"] > base_by_id[tid]["split_events"]
+            or bnd_by_id[tid]["f1_50"] < base_by_id[tid]["f1_50"]
+        ],
         key=lambda tid: (
             bnd_by_id[tid]["split_events"] - base_by_id[tid]["split_events"],
             base_by_id[tid]["f1_50"] - bnd_by_id[tid]["f1_50"],
@@ -1454,10 +1505,24 @@ def _select_paired_preview_tiles(
     )
     # Category 3: hardest persistent merges (still merged under both methods).
     hard_cases = sorted(
-        adjoining_ids,
+        [
+            tid
+            for tid in adjoining_ids
+            if base_by_id[tid]["merge_events"] > 0
+            and bnd_by_id[tid]["merge_events"] > 0
+        ],
         key=lambda tid: (
             min(base_by_id[tid]["merged_gt_count"], bnd_by_id[tid]["merged_gt_count"]),
             base_by_id[tid]["binary_merged_pair_count"],
+        ),
+        reverse=True,
+    )
+    # Neutral fallback ranked by adjoining density when a category pool is empty.
+    fallback = sorted(
+        adjoining_ids,
+        key=lambda tid: (
+            base_by_id[tid]["adjoining_pair_count"],
+            base_by_id[tid]["gt_count"],
         ),
         reverse=True,
     )
@@ -1481,6 +1546,8 @@ def _select_paired_preview_tiles(
     _take(wins, "separation_win", win_quota)
     _take(regressions, "over_split_or_regression", reg_quota)
     _take(hard_cases, "persistent_merge", max_examples - len(selected))
+    if len(selected) < max_examples:
+        _take(fallback, "representative_adjoining", max_examples - len(selected))
     return selected[:max_examples]
 
 
@@ -1500,6 +1567,7 @@ def compare_instance_checkpoints(
     adjoining_distance_m: float = DEFAULT_ADJOINING_DISTANCE_M,
     merge_split_overlap: float = DEFAULT_MERGE_SPLIT_OVERLAP,
     preview_count: int = 8,
+    allow_cross_snapshot: bool = False,
     allow_heavy_local: bool = False,
 ) -> Path:
     """Run paired baseline-vs-boundary instance evaluation and render qualitative grids.
@@ -1543,6 +1611,7 @@ def compare_instance_checkpoints(
         device=device,
         split=split,
         adjoining_distance_m=adjoining_distance_m,
+        allow_cross_snapshot=allow_cross_snapshot,
         allow_heavy_local=allow_heavy_local,
         gt_cache=gt_cache,
     )
@@ -1565,6 +1634,7 @@ def compare_instance_checkpoints(
         device=device,
         split=split,
         adjoining_distance_m=adjoining_distance_m,
+        allow_cross_snapshot=allow_cross_snapshot,
         allow_heavy_local=allow_heavy_local,
         gt_cache=gt_cache,
     )

@@ -20,9 +20,10 @@ This report documents Canopy's controlled research experiment for [issue #7](htt
 Both models trained and evaluated on the exact same frozen SpaceNet 2 `AOI_3_Paris` 1 km spatial split (`paris-full-1km`, snapshot `a8145f16dfbe754a38c25f5c2a88638acb40512d71bff4fc12f467132089c05b`, `802` train / `200` validation / `146` test tiles). Individual building polygons are read directly from each tile's preserved SpaceNet 2 GeoJSON (`manifest.json["samples"][*]["labels"]`) without mutating the snapshot.
 
 - **Verified adjoining-buildings subset:** A tile is included in the adjoining subset if at least two distinct ground-truth building polygons lie within `1.0 m` in local UTM metres or collapse into the same 8-connected component under standard binary rasterization. On the held-out Paris test split (`146` tiles), **`49` tiles** (`1,811` GT buildings) contain **`174` verified adjoining pairs** (`305` adjoining GT buildings), including `17` tiles (`22` pairs, `41` GT buildings) where the ground-truth binary mask itself merges distinct buildings.
-- **Tile-border clipping policy:**
+- **Tile-border clipping and minimum-area policy:**
   - All observed pixels remain scored in semantic IoU / Dice / Precision / Recall (`nodata = 255` excluded).
-  - For instance evaluation, tiny clipped border slivers (`touches_tile_border` and `area_m2 < 10.0 m²`, matching Canopy's `--min-area-m2 10` convention) and tiny predicted fragments `< 10.0 m²` are excluded from matching.
+  - Ground-truth polygons are clipped to each tile's observed image pixels (`dataset_mask() > 0`) so buildings wholly hidden under image nodata are not counted as false negatives.
+  - For instance evaluation, all ground-truth and predicted buildings below `min_area_m2 = 10.0 m²` (including tiny clipped tile-border slivers and tiny interior structures, matching Canopy's `--min-area-m2 10` convention) are excluded from matching.
   - Substantial edge-clipped buildings (`area_m2 >= 10.0 m²`) remain in the primary `All tiles` and `Adjoining tiles` metrics, and a separate **`Interior only`** breakdown excludes every border-touching building (`1,473` of `2,123` test buildings) so edge-clipping effects stay transparent.
 
 ### Controlled model and target comparison

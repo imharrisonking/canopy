@@ -39,6 +39,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     "separation_win": "Boundary separation gain",
     "over_split_or_regression": "Over-split / regression",
     "persistent_merge": "Persistent merge",
+    "representative_adjoining": "Representative adjoining tile",
 }
 
 

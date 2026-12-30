@@ -420,6 +420,43 @@ def extract_tile_instances(
     same_metric_crs = source_crs == metric_crs
     geometries = read_projected_footprints(label_path, source_crs)
 
+    observed_geom_px: Geometry | None = None
+    if not np.all(valid):
+        valid_parts = [
+            shape(geom)
+            for geom, val in shapes(
+                valid.astype(np.uint8),
+                mask=valid,
+                connectivity=8,
+            )
+            if int(val) == 1
+        ]
+        if not valid_parts:
+            return TileInstances(
+                tile_id=tile_id,
+                height=height,
+                width=width,
+                source_crs=source_crs,
+                metric_crs=metric_crs,
+                instances=(),
+                adjoining_pair_count=0,
+                binary_merged_pair_count=0,
+            )
+        from shapely.ops import unary_union
+
+        observed_geom_px = _ensure_polygonal(unary_union(valid_parts))
+        if observed_geom_px is None:
+            return TileInstances(
+                tile_id=tile_id,
+                height=height,
+                width=width,
+                source_crs=source_crs,
+                metric_crs=metric_crs,
+                instances=(),
+                adjoining_pair_count=0,
+                binary_merged_pair_count=0,
+            )
+
     pixel_geoms: list[Geometry] = []
     metric_geoms: list[Geometry] = []
     border_flags: list[bool] = []
@@ -429,6 +466,10 @@ def extract_tile_instances(
         )
         if px_geom is None:
             continue
+        if observed_geom_px is not None:
+            px_geom = _ensure_polygonal(px_geom.intersection(observed_geom_px))
+            if px_geom is None:
+                continue
         clipped_image_crs = _apply_affine_2d(px_geom, transform)
         clipped_mapping = mapping(clipped_image_crs)
         metric_mapping = (

@@ -20,9 +20,13 @@ from canopy.data.instances import (
     rasterize_boundary_target,
 )
 from canopy.data.spacenet2 import prepare_spacenet2
+from canopy.evaluation.compare import ComparisonCandidate, compare_checkpoints
 from canopy.evaluation.instances import (
     PredictedInstance,
+    TileInstanceMetrics,
+    _select_paired_preview_tiles,
     compare_instance_checkpoints,
+    evaluate_instance_checkpoint,
     extract_binary_instances,
     extract_boundary_instances,
     match_tile_instances,
@@ -31,6 +35,7 @@ from canopy.evaluation.instances import (
 )
 from canopy.models.registry import build_model
 from canopy.models.spec import model_spec_from_config
+from canopy.training.benchmark import benchmark_training
 from canopy.training.config import (
     BCEDiceLossSpec,
     TargetMode,
@@ -402,3 +407,188 @@ def test_end_to_end_boundary_smoke_train_and_paired_instance_comparison(
     assert "all_f1_50_delta" in report["deltas"]
     assert len(report["paired_figure_paths"]) == 1
     assert (out_dir / report["paired_figure_paths"][0]).is_file()
+
+    # Cross-snapshot guard rejects a checkpoint whose run.json records another snapshot.
+    run_meta_path = boundary_run / "run.json"
+    run_meta = json.loads(run_meta_path.read_text(encoding="utf-8"))
+    original_snapshot = run_meta["dataset_snapshot_id"]
+    run_meta["dataset_snapshot_id"] = "00000000000000000000000000000000"
+    run_meta_path.write_text(json.dumps(run_meta), encoding="utf-8")
+    with pytest.raises(ValueError, match="trained on snapshot"):
+        evaluate_instance_checkpoint(
+            manifest_path,
+            boundary_run / "best_model.pt",
+            device=torch.device("cpu"),
+            split="validation",
+        )
+    # Explicit allow_cross_snapshot=True permits evaluation.
+    cross_report = evaluate_instance_checkpoint(
+        manifest_path,
+        boundary_run / "best_model.pt",
+        device=torch.device("cpu"),
+        split="validation",
+        allow_cross_snapshot=True,
+    )
+    assert cross_report["method"] == "boundary_seed_grow"
+    run_meta["dataset_snapshot_id"] = original_snapshot
+    run_meta_path.write_text(json.dumps(run_meta), encoding="utf-8")
+
+    # canopy compare and canopy benchmark work cleanly with 2-channel boundary configs.
+    compare_out = tmp_path / "model-compare"
+    cmp_path = compare_checkpoints(
+        manifest_path,
+        [
+            ComparisonCandidate("Binary", binary_run / "best_model.pt", threshold=0.5),
+            ComparisonCandidate(
+                "Boundary", boundary_run / "best_model.pt", threshold=0.5
+            ),
+        ],
+        device=torch.device("cpu"),
+        split="validation",
+        output_dir=compare_out,
+        gallery_count=2,
+        disagreement_count=1,
+        inference_warmup_tiles=1,
+        inference_measure_tiles=1,
+        inference_repeats=1,
+    )
+    assert cmp_path.is_file()
+
+    bench_dir = benchmark_training(
+        manifest_path,
+        repo_root / "configs" / "experiments" / "spacenet2-unet-boundary-smoke.toml",
+        device_name="cpu",
+        output_dir=tmp_path / "benchmarks",
+        warmup_steps=1,
+        measure_steps=1,
+        repeats=1,
+        phase_steps=1,
+        enable_profiler=False,
+    )
+    assert (bench_dir / "benchmark.json").is_file()
+
+
+def test_extract_tile_instances_clips_and_excludes_nodata_buildings(
+    tmp_path: Path,
+) -> None:
+    """Buildings inside image nodata are clipped/excluded rather than counted as misses."""
+    crs = CRS.from_epsg(32631)
+    origin_x = 450000.0
+    origin_y = 5410000.0
+    pixel_size_m = 0.5
+    transform = Affine.translation(origin_x, origin_y) @ Affine.scale(
+        pixel_size_m, -pixel_size_m
+    )
+    image_path = tmp_path / "nodata_tile.tif"
+    image = np.full((3, 64, 64), 1000, dtype=np.uint16)
+    # Right half of tile (cols 32..63) is nodata=0.
+    image[:, :, 32:] = 0
+    with rasterio.open(
+        image_path,
+        "w",
+        driver="GTiff",
+        height=64,
+        width=64,
+        count=3,
+        dtype="uint16",
+        nodata=0,
+        crs=crs,
+        transform=transform,
+    ) as dst:
+        dst.write(image)
+
+    # Poly 1: wholly visible [4..24, 4..24] -> 10m x 10m = 100 m^2
+    # Poly 2: half visible [24..44, 4..24] -> clipped to [24..32, 4..24] = 4m x 10m = 40 m^2
+    # Poly 3: wholly hidden in nodata [40..60, 4..24] -> excluded
+    polys = [
+        [[4, 4], [24, 4], [24, 24], [4, 24], [4, 4]],
+        [[24, 4], [44, 4], [44, 24], [24, 24], [24, 4]],
+        [[40, 4], [60, 4], [60, 24], [40, 24], [40, 4]],
+    ]
+    label_path = tmp_path / "nodata_tile.geojson"
+    label_path.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "crs": {
+                    "type": "name",
+                    "properties": {"name": "urn:ogc:def:crs:EPSG::32631"},
+                },
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": idx + 1},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [
+                                [
+                                    [
+                                        origin_x + x * pixel_size_m,
+                                        origin_y - y * pixel_size_m,
+                                    ]
+                                    for x, y in ring
+                                ]
+                            ],
+                        },
+                    }
+                    for idx, ring in enumerate(polys)
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    tile_instances = extract_tile_instances(
+        image_path, label_path, tile_id="nodata-tile"
+    )
+    areas = sorted(round(inst.area_m2, 1) for inst in tile_instances.instances)
+    assert areas == [40.0, 100.0]
+
+
+def test_select_paired_preview_tiles_filters_categories_and_falls_back_neutrally() -> (
+    None
+):
+    """Tiles are never assigned a false gain/regression label when conditions fail."""
+
+    def _tile(
+        tile_id: str,
+        *,
+        f1_50: float,
+        merges: int,
+        merged_gt: int,
+        splits: int,
+    ) -> TileInstanceMetrics:
+        return {
+            "tile_id": tile_id,
+            "has_adjoining_buildings": True,
+            "has_binary_merged_buildings": False,
+            "adjoining_pair_count": 2,
+            "binary_merged_pair_count": 0,
+            "gt_count": 5,
+            "pred_count": 5,
+            "tp_50": 4,
+            "fp_50": 1,
+            "fn_50": 1,
+            "f1_50": f1_50,
+            "merge_events": merges,
+            "merged_gt_count": merged_gt,
+            "split_events": splits,
+            "split_pred_count": splits * 2,
+            "semantic_iou": 0.7,
+        }
+
+    # Boundary is worse on every tile and has zero shared merges.
+    baseline = [
+        _tile("t1", f1_50=0.80, merges=0, merged_gt=0, splits=0),
+        _tile("t2", f1_50=0.80, merges=0, merged_gt=0, splits=0),
+    ]
+    boundary = [
+        _tile("t1", f1_50=0.70, merges=0, merged_gt=0, splits=2),
+        _tile("t2", f1_50=0.75, merges=0, merged_gt=0, splits=1),
+    ]
+    selected = _select_paired_preview_tiles(baseline, boundary, max_examples=2)
+    categories = dict(selected)
+    assert "separation_win" not in categories.values()
+    assert "persistent_merge" not in categories.values()
+    assert categories["t1"] == "over_split_or_regression"
+    assert categories["t2"] == "representative_adjoining"

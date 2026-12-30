@@ -55,7 +55,7 @@ seed = 42                          # integer >= 0
 
 [model]
 architecture = "unet"              # "unet", "resnet_unet", "efficientnet_unet", "convnext_unet", "swin_unet", or "segformer"
-# out_channels = 1                 # optional positive int (default 1 for binary, 2 for target_mode = "foreground_boundary")
+# out_channels = 1                 # optional positive int (default 1); set 2 explicitly for target_mode = "foreground_boundary"
 base_channels = 16                 # required positive int for "unet"
 # backbone = "resnet34"            # "resnet18"/"resnet34", "efficientnet_b0", "convnext_tiny"/"convnext_small", "swin_v2_t"/"swin_t", or "nvidia/mit-b0"/"nvidia/mit-b1"/"tiny"
 # pretrained = true                # optional bool for pretrained architectures (always false during eval/inference)

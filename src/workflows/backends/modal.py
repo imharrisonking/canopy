@@ -700,6 +700,7 @@ def evaluate_instances_remote(
     boundary_fg_threshold: float | None = None,
     boundary_threshold: float | None = None,
     preview_count: int = 8,
+    allow_cross_snapshot: bool = False,
 ) -> str:
     """Run instance threshold tuning or paired baseline-vs-boundary eval on Modal GPU."""
     logging.basicConfig(
@@ -733,6 +734,7 @@ def evaluate_instances_remote(
             boundary_fg_threshold=boundary_fg_threshold,
             boundary_threshold=boundary_threshold,
             preview_count=preview_count,
+            allow_cross_snapshot=allow_cross_snapshot,
         )
         VOLUME.commit()
         return _volume_relative_path(report_path.parent, VOLUME_ROOT)
@@ -743,7 +745,12 @@ def evaluate_instances_remote(
         )
     ckpt = _relative_volume_path(checkpoint_run_path) / "best_model.pt"
     if tune_thresholds:
-        sweep = tune_instance_thresholds(manifest_path, ckpt, device=device)
+        sweep = tune_instance_thresholds(
+            manifest_path,
+            ckpt,
+            device=device,
+            allow_cross_snapshot=allow_cross_snapshot,
+        )
         out_file = output_dir / "instance-threshold-sweep.json"
         out_file.write_text(
             json.dumps(sweep, indent=2, sort_keys=True) + "\n",
@@ -757,6 +764,7 @@ def evaluate_instances_remote(
             split=split,  # type: ignore[arg-type]
             fg_threshold=baseline_fg_threshold or boundary_fg_threshold,
             boundary_threshold=boundary_threshold,
+            allow_cross_snapshot=allow_cross_snapshot,
         )
         out_file = output_dir / "instance-metrics.json"
         out_file.write_text(
@@ -1063,6 +1071,7 @@ def main(
             boundary_fg_threshold=bnd_fg,
             boundary_threshold=bnd_thr,
             preview_count=gallery_count,
+            allow_cross_snapshot=allow_cross_snapshot,
         )
         print(f"Instance evaluation directory in Modal Volume: {result_dir}")
     elif action == ModalAction.COMPARE:
