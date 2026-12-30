@@ -82,7 +82,7 @@ Two secondary findings stand out from the breakdowns:
 
 ![Paired qualitative comparison showing boundary separation gains on held-out Paris test tiles](images/boundary-paired-instances-wins.jpg)
 
-*Figure 2: Four held-out Paris test tiles (`img781`, `img735`, `img913`, `img691`) where polygon-derived boundary targets cleanly split merged terrace rows and adjacent houses. Red outlines mark predicted polygons flagged as merge errors; gold outlines in column 2 mark verified adjoining GT polygons.*
+*Figure 2: Four held-out Paris test tiles (`img781`, `img735`, `img913`, `img691`) where polygon-derived boundary targets cleanly split merged terrace rows and adjacent houses. Fill colors are arbitrary categorical instance IDs (so distinct colors side-by-side indicate separated buildings, while one shared fill color indicates a merged blob); gold outlines in column 2 mark verified adjoining GT polygons, and red outlines in columns 3 and 5 mark predicted merge errors.*
 
 - **`AOI_3_Paris_img913`:** Binary CC produced `5` merge events (`F1@50 = 0.72`); boundary seed-grow reduced merges to **`1`** with **`0` splits** and raised **`F1@50 = 0.82` (`+10.6 pp`)**.
 - **`AOI_3_Paris_img691`:** Dense terraced rows where Binary CC merged `6` clusters (`Pred = 58` vs `GT = 71`, `F1@50 = 0.73`); boundary seed-grow recovered `64` individual roofs (`F1@50 = 0.83`, `+10.1 pp`, `1` split).

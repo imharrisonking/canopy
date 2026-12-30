@@ -171,6 +171,8 @@ Three patterns jump off the table:
 
 ![Paired qualitative comparison showing boundary separation gains on held-out Paris test tiles img781, img735, img913, and img691](images/boundary-paired-instances-wins.jpg)
 
+*How to read the colors: fill colors in columns 2, 3, and 5 are arbitrary per-instance categorical IDs (numbered independently per column)—neighboring roofs with different fill colors are separate buildings, while a single fill color spanning adjacent roofs is one merged blob. Outlines carry meaning: **gold** in column 2 marks verified adjoining GT buildings, **red** in columns 3 and 5 marks predicted merge errors, and **white** marks all other instances.*
+
 Look at column 4 (**Predicted Boundary Prob**): the 2-channel U-Net learns crisp, continuous outlines *and* internal party walls between adjacent terraced homes:
 
 - **`AOI_3_Paris_img913`:** Binary CC produced `5` merge events (`F1@50 = 0.72`); boundary seed-grow dropped merges to **`1`** with **`0` splits**, climbing to **`F1@50 = 0.82` (`+10.6 pp`)**.
