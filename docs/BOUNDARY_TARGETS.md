@@ -1,6 +1,6 @@
 # Polygon-derived boundary targets for touching buildings
 
-This report documents Canopy's controlled research experiment for [issue #7](https://github.com/imharrisonking/canopy/issues/7): testing whether adding a polygon-derived boundary/contact target channel and seed-and-grow post-processing separates touching SpaceNet 2 buildings better than binary connected components, and whether the gain earns its complexity.
+This report documents Canopy's controlled research experiment for [issue #7](https://github.com/imharrisonking/canopy/issues/7): testing whether adding a polygon-derived boundary/contact target channel and seed-and-grow post-processing separates touching SpaceNet 2 buildings better than binary connected components, and whether the gain earns its complexity. For a narrative step-by-step walkthrough with architecture diagrams, see [Tutorial 05: Separating Touching Buildings with Polygon-Derived Boundary Targets](../tutorials/05-separating-touching-buildings-with-boundary-targets.md).
 
 ## Executive summary and verdict
 
