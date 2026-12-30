@@ -44,6 +44,7 @@ For the first full run, prepare the SpaceNet snapshot locally, upload it to a de
 | [Lightweight workflow CLI](https://github.com/imharrisonking/canopy/issues/36) (supersedes [#22](https://github.com/imharrisonking/canopy/issues/22)) | **Implemented:** `canopy-workflow` (`src/workflows/`) runs `prepare → stage → train → validation evaluation` via a composed `ExecutionBackend` Protocol (`LocalBackend` and `ModalBackend`, including `--detach` end-to-end Modal pipelines and `sync`), with raw downloads (`download`) and held-out test evaluation (`evaluate-test --run`) isolated as manual-only commands. See [Workflows](WORKFLOWS.md). |
 | [Evaluation and comparison](https://github.com/imharrisonking/canopy/issues/4) | **Implemented and verified on Modal A10:** `canopy.models` supports six architectures (`unet`, `efficientnet_unet`, `resnet_unet`, `convnext_unet`, `swin_unet`, and `segformer`) through versioned experiment configs, with cosine LR warmup/decay, single-pass validation threshold tuning (`canopy evaluate --tune-threshold`), isolated GPU/CPU latency/memory benchmarking, and multi-model side-by-side comparison grids (`canopy compare`). On the frozen `paris-full-1km` test split (`a8145f16dfbe`), **ConvNeXt-Tiny U-Net (`0.7180` IoU, `thr=0.85`, BSD-3-Clause)** leads Swin-V2-Tiny (`0.7013`), ResNet-34 (`0.6918`), SegFormer-B0 (`0.6913`, NC ref), EfficientNet-B0 (`0.6798`), and scratch Plain U-Net (`0.4967`), and is recommended for permissive public distribution in #13. See [Model comparison](MODEL_COMPARISON.md). |
 | [Local inference](https://github.com/imharrisonking/canopy/issues/6) and [model distribution](https://github.com/imharrisonking/canopy/issues/13) | **Implemented and published (`#6`, `#13`):** `canopy infer` and `canopy.inference` load either a training run directory or a portable `safetensors` bundle (exported and packaged via `canopy export-bundle`), run raised-cosine blended tiled inference on CPU/GPU, and write `mask.tif`, RFC 7946 `footprints.geojson` (with metric `area_m2` and `mean_probability`), `quicklook-overlay.png`, and metadata. The reviewed 4-AOI `ConvNeXt-Tiny U-Net` bundle (`canopy-convnext-v1.tar.gz`, `SHA256SUMS.txt`, `MODEL_CARD.md`, and `CC-BY-SA-4.0` notices) is attached deliberately to GitHub Release `v0.7.0`. See [Local inference](INFERENCE.md) and [Model card](MODEL_CARD.md). |
+| [Boundary targets experiment](https://github.com/imharrisonking/canopy/issues/7) | **Implemented and verified on Modal A10 (`#7`):** Optional 2-channel `foreground_boundary` target (`spacenet2-convnext-tiny-unet-boundary.toml`, `+33` params) with seed-and-grow instance separation and `canopy evaluate-instances`. On the frozen `paris-full-1km` test split, raises all-tile instance F1@0.50 from `0.7236` to `0.7588` (`+3.52 pp`), adjoining-tile F1@0.50 from `0.7133` to `0.7588` (`+4.55 pp`), cuts merged GT buildings by `40.2%` (`403 → 241`), and improves semantic IoU (`0.7262 → 0.7321`); dedicated instance models are deferred. See [Boundary targets](BOUNDARY_TARGETS.md). |
 | [Solar PV screening](https://github.com/imharrisonking/canopy/issues/9) | Per-footprint and area-wide estimates with the assumptions used to calculate them. |
 
 ## Repository layout
@@ -54,7 +55,7 @@ Core geospatial, model, training, evaluation, inference, and plotting logic stay
 canopy/
 ├── pyproject.toml, uv.lock            package metadata, optional extras (inference/training/workflows/notebooks), locked deps
 ├── src/canopy/                        provider-neutral core package (import canopy)
-│   ├── cli.py                         `canopy` CLI dispatcher (prepare-spacenet2, train, benchmark, evaluate, compare, infer, export-bundle)
+│   ├── cli.py                         `canopy` CLI dispatcher (prepare-spacenet2, train, benchmark, evaluate, evaluate-instances, compare, infer, export-bundle)
 │   ├── resources.py                   preflight host RAM/CPU/disk guards for heavy local runs (--allow-heavy-local override)
 │   ├── data/                          SpaceNet 2 acquisition, rasterization, spatial splits, and manifests
 │   │   ├── spacenet2.py               end-to-end snapshot preparation orchestration (single- and multi-AOI)
@@ -62,7 +63,8 @@ canopy/
 │   │   ├── spacenet_tiles.py          AOI enums, source layout resolution, and image/GeoJSON tile pairing
 │   │   ├── spacenet_masks.py          CRS reprojection, exact-grid footprint rasterization, and nodata=255 masking
 │   │   ├── spacenet_splits.py         projected UTM spatial-block grouping and density-stratified train/val/test assignment
-│   │   └── spacenet_manifest.py       portable SHA-256 manifest schema, validation, and snapshot hashing
+│   │   ├── spacenet_manifest.py       portable SHA-256 manifest schema, validation, and snapshot hashing
+│   │   └── instances.py               polygon-derived boundary/contact target rasterization and per-tile GT instance/adjoining extraction
 │   ├── models/                        segmentation architectures and config-driven model registry
 │   │   ├── spec.py                    pure-Python OOP model spec hierarchy (UNetSpec, ResNetUNetSpec, ..., ModelSpec union)
 │   │   ├── base.py                    shared PyTorch SegmentationModel / PretrainedSegmentationModel base classes and constants
@@ -81,10 +83,11 @@ canopy/
 │   │   ├── run_artifacts.py           atomic provenance (`run.json`), `history.jsonl`, `best_model.pt`, and `latest_checkpoint.pt`
 │   │   ├── benchmark.py               4-stage steady-state throughput, phase-breakdown, and `torch.profiler` harness
 │   │   └── benchmark_policy.py        shared default warm-up, repeat, and profiler step constants
-│   ├── evaluation/                    nodata-aware metrics, validation threshold tuning, and multi-model comparisons
+│   ├── evaluation/                    nodata-aware metrics, validation threshold tuning, multi-model comparisons, and instance separation
 │   │   ├── metrics.py                 micro-aggregated `BinaryCounts` (foreground IoU, Dice, precision, recall)
 │   │   ├── policy.py                  deterministic foreground/empty gallery reservoir-sampling constants
 │   │   ├── runner.py                  checkpoint evaluator and single-pass validation threshold sweeper
+│   │   ├── instances.py               connected-components vs boundary seed-grow extraction, 1-to-1 IoU matching, merge/split metrics
 │   │   └── compare.py                 controlled multi-model comparison, isolated GPU/CPU latency/VRAM benchmark, disagreement ranking
 │   ├── inference/                     offline tiled GeoTIFF prediction and vector footprint export
 │   │   ├── config.py                  versioned `inference-config.json` schema, validation, and SHA-256 checks
@@ -97,6 +100,7 @@ canopy/
 │   │   ├── data.py                    RGB percentile stretch, coordinate/satellite split maps, and label QA galleries
 │   │   ├── training.py                training loss/metric curves and 4-column JPEG prediction gallery pages
 │   │   ├── comparison.py              multi-model side-by-side error-overlay grids and quality/latency summary charts
+│   │   ├── instances.py               5-column paired qualitative instance-separation comparison grids
 │   │   └── inference.py               side-by-side RGB + predicted footprint quick-look overlays
 │   └── solar/                         planned (#9): area-based rooftop solar PV screening
 ├── src/workflows/                     lightweight `canopy-workflow` CLI and ExecutionBackend adapters
