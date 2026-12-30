@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/imharrisonking/canopy/compare/v0.8.0...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* **evaluation:** test polygon-derived boundary targets for touching buildings ([#52](https://github.com/imharrisonking/canopy/issues/52)) ([5c0c159](https://github.com/imharrisonking/canopy/commit/5c0c1598fb44e0b319fff16ba84164ffdfcc15c9))
+
 ## [0.8.0](https://github.com/imharrisonking/canopy/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
