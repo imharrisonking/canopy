@@ -1219,6 +1219,7 @@ def _evaluate_instances(args: argparse.Namespace) -> int:
             boundary_threshold=args.boundary_threshold,
             min_area_m2=args.min_area_m2,
             adjoining_distance_m=args.adjoining_distance_m,
+            allow_cross_snapshot=bool(args.allow_cross_snapshot),
             allow_heavy_local=bool(getattr(args, "allow_heavy_local", False)),
         )
         output_dir = (
